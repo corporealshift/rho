@@ -345,8 +345,11 @@ type SessionSummary struct {
 	UpdatedAt time.Time `json:"updated_at"`
 	// TasksTotal and TasksDone are in the daemon's summary already; a client
 	// that only ranks sessions needs them without fetching each log.
-	TasksTotal int      `json:"tasks_total"`
-	TasksDone  int      `json:"tasks_done"`
+	TasksTotal int `json:"tasks_total"`
+	TasksDone  int `json:"tasks_done"`
+	// EventCount grows with every event, which is how a client polling the
+	// list tells that a session moved: updated_at is cut to the millisecond.
+	EventCount int      `json:"event_count"`
 	LastPrompt string   `json:"last_prompt,omitempty"`
 	Parent     string   `json:"parent,omitempty"`
 	Labels     []string `json:"labels,omitempty"`

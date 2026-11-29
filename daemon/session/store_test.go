@@ -1,6 +1,7 @@
 package session
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -233,5 +234,31 @@ func TestAClosedStoreOpensNothing(t *testing.T) {
 	}
 	if err := os.Remove(filepath.Join(st.Dir(), s.ID()+".jsonl")); err != nil {
 		t.Errorf("the log is still held open: %v", err)
+	}
+}
+
+// A listing reuses the last summary until an event is appended, so a client
+// that lists every few seconds does not project every log each time. Every
+// append still shows, however quickly they come.
+func TestSummaryIsRebuiltOnlyWhenTheLogGrows(t *testing.T) {
+	st := newStore(t)
+	s, _ := st.Create("C:/w", "w-1", opts, 0)
+
+	first := s.Summary()
+	if s.sumN != s.Len() {
+		t.Fatalf("the summary was not kept: built from %d events, log has %d", s.sumN, s.Len())
+	}
+	s.sum.LastPrompt = "kept" // what a rebuild would overwrite
+	if got := s.Summary().LastPrompt; got != "kept" {
+		t.Fatal("an unchanged log must reuse the kept summary")
+	}
+	s.sum = first
+
+	for i := 1; i <= 3; i++ {
+		s.Append(protocol.EventMessage, protocol.MessageData{Role: "user", Content: fmt.Sprint("ask ", i)})
+		got := s.Summary()
+		if got.EventCount != first.EventCount+i || got.LastPrompt != fmt.Sprint("ask ", i) {
+			t.Fatalf("after append %d: count %d, prompt %q", i, got.EventCount, got.LastPrompt)
+		}
 	}
 }

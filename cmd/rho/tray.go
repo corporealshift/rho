@@ -46,6 +46,14 @@ func cmdTray(args []string, stdout, stderr io.Writer) int {
 		return exitError
 	}
 
+	// The daemon may be started, stopped or moved to another port while the
+	// icon lives, so the address is worked out again before every dial.
+	resolve := func() string {
+		if addr, ok := daemon.RunningAddr(dir); ok {
+			return addr
+		}
+		return dialAddr(cfg.Daemon.Bind)
+	}
 	addr, ok := daemon.RunningAddr(dir)
 	if !ok {
 		addr = dialAddr(cfg.Daemon.Bind)
@@ -54,6 +62,7 @@ func cmdTray(args []string, stdout, stderr io.Writer) int {
 
 	if err := launchTray(context.Background(), tray.WatchConfig{
 		Addr:    addr,
+		Resolve: resolve,
 		Token:   cfg.Daemon.Token,
 		Version: version,
 		Session: *session,
@@ -66,8 +75,7 @@ func cmdTray(args []string, stdout, stderr io.Writer) int {
 }
 
 // dialAddr turns a configured bind into something a client can dial. A bind
-// with no host is an address to listen on, not one to connect to, and the tray
-// keeps the address it worked out at startup for as long as it lives.
+// with no host is an address to listen on, not one to connect to.
 func dialAddr(bind string) string {
 	host, port, err := net.SplitHostPort(bind)
 	if err != nil || port == "" {

@@ -29,7 +29,11 @@ const (
 
 // WatchConfig says where the daemon is and which session to show.
 type WatchConfig struct {
-	Addr    string
+	Addr string
+	// Resolve, when set, is asked for the address before every dial, so a
+	// daemon that comes back on another port is still found. Addr is used
+	// when it is nil.
+	Resolve func() string
 	Token   string
 	Version string
 	Session string // empty shows the busiest session
@@ -84,34 +88,30 @@ func dial(ctx context.Context, cfg WatchConfig) (*goclient.Client, error) {
 	if version == "" {
 		version = "0.0.0"
 	}
-	return goclient.Dial(dialCtx, cfg.Addr, cfg.Token, trayClientName, version)
+	addr := cfg.Addr
+	if cfg.Resolve != nil {
+		addr = cfg.Resolve()
+	}
+	return goclient.Dial(dialCtx, addr, cfg.Token, trayClientName, version)
 }
 
-// pollLoop reads one connection. Any read failure ends it and hands the
-// reconnect to Watch, which re-dials and re-picks a session from scratch.
+// pollLoop reads one connection. A connection that fails ends it and hands
+// the reconnect to Watch, which re-dials and re-picks a session from scratch.
+// An error the daemon answers with does not: the connection is fine, and
+// redialling would only meet the same answer.
 func pollLoop(ctx context.Context, c *goclient.Client, cfg WatchConfig, publish func(View)) error {
 	ticker := time.NewTicker(cfg.Poll)
 	defer ticker.Stop()
 
 	var state pollState
 	for {
-		list, err := listSessions(ctx, c)
+		v, err := state.step(cfg.Session,
+			func() ([]goclient.SessionSummary, error) { return listSessions(ctx, c) },
+			func(id string) (protocol.State, error) { return fetchState(ctx, c, id) })
 		if err != nil {
 			return err
 		}
-		pick, ok := PickSession(list, cfg.Session)
-		if !ok {
-			state = pollState{}
-			publish(offline(missingReason(list, cfg.Session)))
-		} else {
-			v, err := state.viewFor(pick, func(id string) (protocol.State, error) {
-				return fetchState(ctx, c, id)
-			})
-			if err != nil {
-				return err
-			}
-			publish(v)
-		}
+		publish(v)
 
 		select {
 		case <-ctx.Done():
@@ -130,19 +130,47 @@ type pollState struct {
 	st      protocol.State
 }
 
+// step is one read: the View to show, and an error only when the connection
+// itself failed. An error the daemon answers with, such as a session archived
+// between the list and the state read, is shown and the next tick reads again.
+func (p *pollState) step(want string, list func() ([]goclient.SessionSummary, error),
+	fetch func(string) (protocol.State, error)) (View, error) {
+	sessions, err := list()
+	if err == nil {
+		pick, ok := PickSession(sessions, want)
+		if !ok {
+			*p = pollState{}
+			return offline(missingReason(sessions, want)), nil
+		}
+		var v View
+		if v, err = p.viewFor(pick, fetch); err == nil {
+			return v, nil
+		}
+	}
+	var refused *goclient.RPCError
+	if !errors.As(err, &refused) {
+		return View{}, err
+	}
+	*p = pollState{}
+	return offline("the daemon refused the read: " + refused.Message), nil
+}
+
 // summaryKey is what a summary says about a session. rho.session.list already
-// carries the state and the task counts, so an unchanged key means no event
-// was appended since the last read and the projection cannot have changed.
-// That matters because rho.session.state re-derives the whole log.
+// carries the state, the task counts and the event count, so an unchanged key
+// means no event was appended since the last read and the projection cannot
+// have changed. That matters because rho.session.state re-derives the whole
+// log. The event count is what makes it exact: updated_at is cut to the
+// millisecond, so two events can share it.
 type summaryKey struct {
 	state     string
 	total     int
 	done      int
+	events    int
 	updatedAt time.Time
 }
 
 func keyOf(s goclient.SessionSummary) summaryKey {
-	return summaryKey{s.State, s.TasksTotal, s.TasksDone, s.UpdatedAt.UTC()}
+	return summaryKey{s.State, s.TasksTotal, s.TasksDone, s.EventCount, s.UpdatedAt.UTC()}
 }
 
 // viewFor builds the View for one summary, fetching a fresh projection only

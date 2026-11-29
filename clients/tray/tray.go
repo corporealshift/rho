@@ -35,6 +35,11 @@ func Run(ctx context.Context, cfg WatchConfig) error {
 		case <-ctx.Done():
 		}
 		watched <- Watch(ctx, cfg, ui.publish)
+		// Quit only once the toolkit is ready. On Windows a Quit before then
+		// posts to a window that does not exist yet, is lost, and cannot be
+		// sent again, so the loop would never end. Once onReady has run, the
+		// window exists and Quit ends the loop.
+		<-ready
 		systray.Quit()
 	}()
 

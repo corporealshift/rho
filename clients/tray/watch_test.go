@@ -2,6 +2,7 @@ package tray
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http/httptest"
@@ -285,4 +286,86 @@ func TestWatchRetriesADaemonItCannotReach(t *testing.T) {
 	if Title(got) != "rho · offline" {
 		t.Fatalf("offline title: %q", Title(got))
 	}
+}
+
+// Two events can share a millisecond, so updated_at alone can miss one; the
+// event count cannot.
+func TestPollStateSeesAnEventInTheSameMillisecond(t *testing.T) {
+	var state pollState
+	calls := 0
+	fetch := func(string) (protocol.State, error) { calls++; return protocol.State{}, nil }
+	s := goclient.SessionSummary{SessionID: "sess-a", State: "running", EventCount: 10, UpdatedAt: time.Now()}
+	state.viewFor(s, fetch)
+	s.EventCount++ // same state, counts and updated_at: only a rename of a task
+	state.viewFor(s, fetch)
+	if calls != 2 {
+		t.Fatalf("a new event must re-fetch even within the same millisecond: %d fetches", calls)
+	}
+}
+
+// An error the daemon answers with is shown, and is not a reason to redial;
+// a connection that fails is.
+func TestStepRedialsOnlyWhenTheConnectionFails(t *testing.T) {
+	listed := func() ([]goclient.SessionSummary, error) {
+		return []goclient.SessionSummary{summary("sess-a", "running", 1, 0, time.Now())}, nil
+	}
+	refused := &goclient.RPCError{Code: protocol.CodeSessionNotFound, Message: "no such session"}
+
+	cases := []struct {
+		name    string
+		list    func() ([]goclient.SessionSummary, error)
+		fetch   func(string) (protocol.State, error)
+		redial  bool
+		showErr string
+	}{
+		{"the state read is refused", listed,
+			func(string) (protocol.State, error) { return protocol.State{}, refused },
+			false, "the daemon refused the read: no such session"},
+		{"the list is refused",
+			func() ([]goclient.SessionSummary, error) { return nil, fmt.Errorf("list: %w", refused) },
+			nil, false, "the daemon refused the read: no such session"},
+		{"the connection fails", listed,
+			func(string) (protocol.State, error) { return protocol.State{}, io.ErrUnexpectedEOF },
+			true, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			state := pollState{have: true, session: "sess-a"}
+			v, err := state.step("", tc.list, tc.fetch)
+			if tc.redial {
+				if err == nil {
+					t.Fatal("a failed connection must end the poll so Watch redials")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("a refused read must not end the connection: %v", err)
+			}
+			if v.Err != tc.showErr {
+				t.Fatalf("shown: %q, want %q", v.Err, tc.showErr)
+			}
+			if state.have {
+				t.Fatal("a refused read must drop the kept projection")
+			}
+		})
+	}
+}
+
+// The address is asked for before every dial, so a daemon that comes back on
+// another port is found.
+func TestWatchFindsADaemonThatMoved(t *testing.T) {
+	addr, store := testDaemon(t)
+	sess := newSession(t, store, "/w")
+	var mu sync.Mutex
+	at := "127.0.0.1:1" // nothing there yet
+	v := startWatch(t, WatchConfig{Addr: at, Poll: 40 * time.Millisecond, Resolve: func() string {
+		mu.Lock()
+		defer mu.Unlock()
+		return at
+	}})
+	v.await("offline while nothing is there", func(g View) bool { return g.Err != "" })
+	mu.Lock()
+	at = addr
+	mu.Unlock()
+	v.await("the session at the new address", func(g View) bool { return g.SessionID == sess.ID() })
 }

@@ -29,6 +29,14 @@ type Session struct {
 	// observe, set by the store, sees every appended event. It is called
 	// with the log locked, so it must not block or call back in.
 	observe func(id string, e protocol.Event)
+
+	// sum is the last Summary and sumN the event count it was built from.
+	// The log only grows, so an unchanged count is an unchanged summary, and
+	// a listing need not project every log again (a tray lists every few
+	// seconds).
+	sumMu sync.Mutex
+	sumN  int
+	sum   Summary
 }
 
 // ErrClosed is returned by Append after Close.

@@ -45,6 +45,9 @@ func TestTrayWatchesTheRunningDaemon(t *testing.T) {
 	if watched.Version != version {
 		t.Errorf("version: got %q, want %q", watched.Version, version)
 	}
+	if watched.Resolve == nil || watched.Resolve() != want {
+		t.Errorf("the tray must look the daemon up again before each dial")
+	}
 }
 
 func TestTrayTakesASessionAndAPollInterval(t *testing.T) {
