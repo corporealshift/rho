@@ -223,18 +223,26 @@ type Summary struct {
 // log as a prompt should not ride along in every listing.
 const lastPromptRunes = 200
 
-// Summary projects the session for listings.
+// Summary projects the session for listings. It is rebuilt only when an event
+// has been appended since the last call.
 func (s *Session) Summary() Summary {
+	s.sumMu.Lock()
+	defer s.sumMu.Unlock()
+	if n := s.Len(); n > 0 && n == s.sumN {
+		return s.sum
+	}
 	ev := s.Events()
 	st := protocol.Project(ev)
 	path, key := s.Workspace()
-	return Summary{
+	s.sumN = len(ev)
+	s.sum = Summary{
 		SessionID: s.id, Workspace: path, WorkspaceKey: key, State: st.State,
 		EventCount: len(ev), CreatedAt: ev[0].Timestamp, UpdatedAt: ev[len(ev)-1].Timestamp,
 		Goal: st.Goal, TasksTotal: len(st.Tasks), TasksDone: st.DoneTasks(),
 		LastPrompt: lastPrompt(ev),
 		Parent:     st.Options.Parent, Labels: st.Options.Labels,
 	}
+	return s.sum
 }
 
 // lastPrompt is the most recent user message, trimmed and cut to
