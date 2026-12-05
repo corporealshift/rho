@@ -21,8 +21,8 @@
 
   Commit it.
 
-- [ ] Gate
+- [x] Gate
   - As `.github/workflows/ci.yml` runs it: `gofmt -l .` prints nothing; `go build ./...`; `go vet ./...`; `go test ./...`; and `bash scripts/build-release.sh <sha> linux/amd64 linux/arm64 windows/amd64 darwin/arm64 darwin/amd64`, the cross-compile CI's matrix asks for.
-  - Fix whatever fails, in this commit.
+  - Ran clean: nothing to fix.
 
   Commit it.

@@ -77,7 +77,7 @@ replaces it. The missing part is one branch in `observe`.
 | --- | --- |
 | `clients/runs/status.go` | `sessionGone(err error) bool` beside `homeGone`, same shape. |
 | `clients/runs/runner.go` | `observe()`: a `d.State` error that is `sessionGone` returns a failed outcome instead of an error, so `advance` records it and `Transition` parks the run. |
-| `clients/runs/runner_test.go` | `fakeDaemon.State` answers an id it does not have the way `Handler.getSession` does — `*goclient.RPCError{Code: protocol.CodeSessionNotFound, Message: id}` — instead of dereferencing nil; `stateErr` for a failure that is not that; the tests below. |
+| `clients/runs/runner_test.go` | `fakeDaemon.session(id)`: `State`, `Events`, `EventsAfter` and `Stop` answer an id the daemon does not have the way `Handler.getSession` does — `*goclient.RPCError{Code: protocol.CodeSessionNotFound, Message: id}` — instead of dereferencing nil; `stateErr` for a failure that is not that; the tests below. |
 
 No protocol, schema, conformance-vector, config or CLI change: nothing on the wire changes,
 and no new setting is added. `transition.go` needs no change: its arrows already do this.
@@ -127,9 +127,7 @@ and no new setting is added. `transition.go` needs no change: its arrows already
 - **A run that cannot get a new session keeps trying.** `Start` returns the error and the run
   stays waiting, so it retries each poll. That is the existing behavior for a run queued with
   no slot, and a waiting run is not busy, so it cannot hog one.
-- **`fakeDaemon.State` becoming strict** (unknown id → `-32001` instead of a nil
-  dereference) could surface a latent assumption in an existing test. Checked by running the
-  package: nothing reads the state of a session it did not create.
+- **`fakeDaemon.session` makes the fake strict** (an unknown id answers `-32001` instead of a nil dereference), which could surface a latent assumption in an existing test. It did, in the new slot test: a run that lost its session still names it in its history, and `digest` reads that history's logs for the reflection. `digest` already logs and goes without the log rather than holding up the run's end, so the fix was the fake's, not the runner's. The rest of the package passes unchanged.
 
 ## Decisions
 
