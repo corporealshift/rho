@@ -217,6 +217,14 @@ func homeGone(err error) bool {
 	return errors.As(err, &rpc) && rpc.Code == protocol.CodeSessionNotFound
 }
 
+// sessionGone reports an error that says the daemon no longer has that session:
+// its log was archived, or deleted. Asking again at the next poll gets the same
+// answer, so a run stuck on it is stuck for good.
+func sessionGone(err error) bool {
+	var rpc *goclient.RPCError
+	return errors.As(err, &rpc) && rpc.Code == protocol.CodeSessionNotFound
+}
+
 // fingerprint names a snapshot, so the same one is not set twice.
 func fingerprint(b []byte) string {
 	sum := sha256.Sum256(b)

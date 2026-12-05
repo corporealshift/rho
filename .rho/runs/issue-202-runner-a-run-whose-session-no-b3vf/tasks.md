@@ -1,11 +1,10 @@
 # Tasks
 
-- [ ] Replace a session the daemon no longer has
+- [x] Replace a session the daemon no longer has
   - `sessionGone(err)` in `clients/runs/status.go`, beside `homeGone`: an `*goclient.RPCError` whose code is `protocol.CodeSessionNotFound`.
-  - `lostSession` in `clients/runs/transition.go`: log the loss and return `rn.enter(r, waiting(r.Step))`, so the run goes back to the state it had before its session was made and keeps its step, worktree, commits and PR.
-  - `observe()` in `clients/runs/runner.go`: a `d.State` error that is `sessionGone` returns that outcome instead of the error, so `advance()` writes it and the run stops being busy.
+  - `observe()` in `clients/runs/runner.go`: a `d.State` error that is `sessionGone` returns `Outcome{Why: "the session is gone (…)"}` instead of the error, so `advance()` records it, `Transition` counts it as a failed try of the step, and the run stops being busy. `transition.go` needs no change: its arrow for a failed session step already parks the run waiting for a new session.
   - `fakeDaemon.State` answers an id it does not have the way `Handler.getSession` does — `*goclient.RPCError{Code: protocol.CodeSessionNotFound, Message: id}` — instead of dereferencing nil.
-  - Tests: `TestARunWhoseSessionNoLongerExistsWaitsForANewOne` (one `Advance`: no error, waiting, no session id, not prompted, still `work`, `Busy()` 0, one log line naming the loss); `TestARunWhoseSessionNoLongerExistsCarriesOnWithANewSession` (`Start` makes a different session, re-sends the `work` prompt, `Busy()` back to 1, `r.Start` and the commits unchanged).
+  - Tests: `TestARunWhoseSessionNoLongerExistsIsNotRetried` (one `Advance`: no error, waiting, not prompted, still `work`, `Attempt` 1, `Busy()` 0 and `Waiting()` 1, the loss logged once); `TestARunWhoseSessionNoLongerExistsIsReplacedAndCarriesOn` (one whole tick: a second session `S2` with the whole `work` prompt, the commit the lost session left is still the tip, what it did not commit is gone, the log names the old session).
 
   Commit it.
 

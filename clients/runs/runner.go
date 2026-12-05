@@ -694,6 +694,12 @@ func (rn *Runner) observe(ctx context.Context, d Daemon, r *Run) (Outcome, bool,
 	}
 	st, err := d.State(ctx, r.Session)
 	if err != nil {
+		if sessionGone(err) {
+			// The daemon no longer has it, so no poll will. It is judged as a
+			// session that ended is: what it committed stays, the step is
+			// recorded as not done, and the run waits for a new session.
+			return Outcome{Why: fmt.Sprintf("the session is gone (%v)", err)}, true, nil
+		}
 		return Outcome{}, false, err
 	}
 	switch st.State {

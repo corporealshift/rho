@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/corporealshift/rho/clients/goclient"
 	"github.com/corporealshift/rho/protocol"
 )
 
@@ -67,6 +68,9 @@ type fakeDaemon struct {
 	// every call, failed or not.
 	statusErr   error
 	statusCalls int
+	// stateErr, when set, is what State answers with for a session it does
+	// have: a daemon that is down, or restarting.
+	stateErr error
 	// reads is the cursor of each EventsAfter call.
 	reads []string
 }
@@ -188,7 +192,14 @@ func (d *fakeDaemon) SendPrompt(_ context.Context, id, text string, n int) error
 }
 
 func (d *fakeDaemon) State(_ context.Context, id string) (protocol.State, error) {
-	s := d.sessions[id]
+	s, ok := d.sessions[id]
+	if !ok {
+		// What Handler.getSession answers an id it does not have with.
+		return protocol.State{}, &goclient.RPCError{Code: protocol.CodeSessionNotFound, Message: id}
+	}
+	if d.stateErr != nil {
+		return protocol.State{}, d.stateErr
+	}
 	st := protocol.State{State: s.state}
 	switch {
 	case s.met:
@@ -844,6 +855,51 @@ func TestASessionThatEndsIsReplacedAndCarriesOn(t *testing.T) {
 	}
 	if p := g.d.sessions["S2"].prompts[0]; !strings.Contains(p, "1. **Plan.**") || !strings.Contains(p, "carry on from the first unticked task") {
 		t.Errorf("the new session should get the whole work prompt:\n%s", p)
+	}
+}
+
+// Seen live: a daemon restart left a run prompted on a session the daemon no
+// longer had. Every poll read the same id and got the same -32001, so the run
+// never moved on and, still counted as busy, held its slot for four days.
+func TestARunWhoseSessionNoLongerExistsIsNotRetried(t *testing.T) {
+	g := newRig(t)
+	r := g.started("H1")
+	delete(g.d.sessions, r.Session)
+	if err := g.rn.Advance(context.Background(), g.d); err != nil {
+		t.Fatalf("advance: %v\nlog:\n%s", err, g.log.String())
+	}
+	if r.Step != StepWork || !r.Waiting || r.Prompted || r.Attempt != 1 {
+		t.Fatalf("run = %+v\nlog:\n%s", r, g.log.String())
+	}
+	if g.rn.Busy() != 0 || g.rn.Waiting() != 1 {
+		t.Errorf("busy %d, waiting %d: a run with no session to read holds no slot", g.rn.Busy(), g.rn.Waiting())
+	}
+	if n := strings.Count(g.log.String(), "the session is gone"); n != 1 {
+		t.Errorf("the loss logged %d times, want once:\n%s", n, g.log.String())
+	}
+}
+
+// It is judged as a session that ended is: what the lost one committed stays,
+// the rest goes, and the new session carries on from it.
+func TestARunWhoseSessionNoLongerExistsIsReplacedAndCarriesOn(t *testing.T) {
+	g := newRig(t)
+	r := g.started("H1")
+	g.git.commit("session: plan", r.File(PlanFile))
+	head := g.git.log[len(g.git.log)-1].sha
+	g.git.dirty["scratch.txt"] = true
+	delete(g.d.sessions, "S1")
+	g.tick()
+	if r.Step != StepWork || r.Attempt != 1 || len(g.d.order) != 2 || r.Session != "S2" {
+		t.Fatalf("run = %+v, sessions %d\nlog:\n%s", r, len(g.d.order), g.log.String())
+	}
+	if g.git.log[len(g.git.log)-1].sha != head || len(g.git.dirty) != 0 {
+		t.Errorf("the committed work should stay and the rest go: log %v, dirty %v", g.git.log, g.git.dirty)
+	}
+	if p := g.d.sessions["S2"].prompts[0]; !strings.Contains(p, "1. **Plan.**") || !strings.Contains(p, "carry on from the first unticked task") {
+		t.Errorf("the new session should get the whole work prompt:\n%s", p)
+	}
+	if !strings.Contains(g.log.String(), "session S1 cannot be prompted again") {
+		t.Errorf("the new session is made without saying why:\n%s", g.log.String())
 	}
 }
 
