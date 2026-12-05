@@ -954,6 +954,30 @@ func TestARunWhoseSessionIsGoneDoesNotHoldTheSlot(t *testing.T) {
 	}
 }
 
+// A session that is still on disk is not thrown away because one read failed.
+// A daemon that is down, or restarting, answers with a transport error, and
+// the next poll gets an answer; dropping the session then would lose one that
+// is still working.
+func TestAStateReadThatFailsForAnotherReasonKeepsTheRunAsItIs(t *testing.T) {
+	g := newRig(t)
+	r := g.started("H1")
+	g.d.stateErr = errors.New("connection refused")
+	for i := range 2 {
+		err := g.rn.Advance(context.Background(), g.d)
+		if err == nil || !strings.Contains(err.Error(), "connection refused") {
+			t.Fatalf("advance %d = %v, want the daemon's own error\nlog:\n%s", i+1, err, g.log.String())
+		}
+		if r.Session != "S1" || !r.Prompted || r.Waiting || r.Attempt != 0 {
+			t.Fatalf("advance %d: run = %+v: a session that is still there is kept", i+1, r)
+		}
+		if g.rn.Busy() != 1 || len(g.d.order) != 1 {
+			t.Fatalf("advance %d: busy %d, sessions %d: the run keeps its slot and no new session is made", i+1, g.rn.Busy(), len(g.d.order))
+		}
+	}
+	if strings.Contains(g.log.String(), "the session is gone") {
+		t.Errorf("a read that failed for another reason was called a lost session:\n%s", g.log.String())
+	}
+}
 
 // A session its stop gate held back is judged on what it left, as one that
 // ended its turn is.

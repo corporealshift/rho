@@ -14,9 +14,9 @@
 
   Commit it.
 
-- [ ] Keep a state read that fails for another reason a retry
+- [x] Keep a state read that fails for another reason a retry
   - `stateErr` on `fakeDaemon`, returned by `State` for a session that exists: a daemon that is down or restarting.
-  - `TestAStateReadThatFailsForAnotherReasonLeavesTheRunAsItIs`: `Advance` reports the error, and the run keeps its session id, stays prompted, stays busy, and no new session is made — a session that is still on disk is not thrown away.
+  - `TestAStateReadThatFailsForAnotherReasonKeepsTheRunAsItIs`: two `Advance` calls each report the daemon's own error, and the run keeps its session id, stays prompted, stays busy, costs no attempt, and no new session is made — a session that is still on disk is not thrown away. The log never calls it a lost session.
   - `TestASessionThatEndsIsReplacedAndCarriesOn` (existing) keeps passing unchanged: a session that exists but is not promptable is still replaced by `begin()`, not by the gone path.
 
   Commit it.
