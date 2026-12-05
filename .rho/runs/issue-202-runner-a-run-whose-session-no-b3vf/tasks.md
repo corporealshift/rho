@@ -8,8 +8,9 @@
 
   Commit it.
 
-- [ ] Show the freed slot reaches the run that was queued behind it
+- [x] Show the freed slot reaches the run that was queued behind it
   - `TestARunWhoseSessionIsGoneDoesNotHoldTheSlot`: `MaxJobs` 1; run H1 prompted at `work`, run H2 requested and queued with no slot; H1's session removed from the fake daemon. The tick that used to fail with `-32001` now gives H1 a new session and leaves H2 queued; H1's new session finishes the work and the run ends; the next tick starts H2. Before the fix the poll errors and H2 is never started.
+  - `fakeDaemon.session(id)`: `Events`, `EventsAfter` and `Stop` answer an id the daemon does not have with the same `-32001` as `State` does, instead of dereferencing nil. A run that lost its session names it in its history, and `digest` reads that history for the reflection — it already logs and goes without the log, but only if the read answers.
 
   Commit it.
 

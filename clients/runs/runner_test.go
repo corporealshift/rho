@@ -191,11 +191,21 @@ func (d *fakeDaemon) SendPrompt(_ context.Context, id, text string, n int) error
 	return nil
 }
 
-func (d *fakeDaemon) State(_ context.Context, id string) (protocol.State, error) {
+// session is what Handler.getSession is: every method that names a session
+// answers an id it does not have with -32001, and a run whose history names a
+// session the daemon lost has to be told so, not crash the fake.
+func (d *fakeDaemon) session(id string) (*fakeSession, error) {
 	s, ok := d.sessions[id]
 	if !ok {
-		// What Handler.getSession answers an id it does not have with.
-		return protocol.State{}, &goclient.RPCError{Code: protocol.CodeSessionNotFound, Message: id}
+		return nil, &goclient.RPCError{Code: protocol.CodeSessionNotFound, Message: id}
+	}
+	return s, nil
+}
+
+func (d *fakeDaemon) State(_ context.Context, id string) (protocol.State, error) {
+	s, err := d.session(id)
+	if err != nil {
+		return protocol.State{}, err
 	}
 	if d.stateErr != nil {
 		return protocol.State{}, d.stateErr
@@ -211,11 +221,19 @@ func (d *fakeDaemon) State(_ context.Context, id string) (protocol.State, error)
 }
 
 func (d *fakeDaemon) Events(_ context.Context, id string) ([]protocol.Event, error) {
-	return slices.Clone(d.sessions[id].log), nil
+	s, err := d.session(id)
+	if err != nil {
+		return nil, err
+	}
+	return slices.Clone(s.log), nil
 }
 
 func (d *fakeDaemon) EventsAfter(_ context.Context, id, after string) ([]protocol.Event, error) {
-	log := d.sessions[id].log
+	s, err := d.session(id)
+	if err != nil {
+		return nil, err
+	}
+	log := s.log
 	d.reads = append(d.reads, after)
 	if after == "" {
 		return slices.Clone(log), nil
@@ -229,7 +247,11 @@ func (d *fakeDaemon) EventsAfter(_ context.Context, id, after string) ([]protoco
 }
 
 func (d *fakeDaemon) Stop(_ context.Context, id string) error {
-	d.sessions[id].state = protocol.StateCompleted
+	s, err := d.session(id)
+	if err != nil {
+		return err
+	}
+	s.state = protocol.StateCompleted
 	return nil
 }
 
@@ -902,6 +924,36 @@ func TestARunWhoseSessionNoLongerExistsIsReplacedAndCarriesOn(t *testing.T) {
 		t.Errorf("the new session is made without saying why:\n%s", g.log.String())
 	}
 }
+
+// The slot is the point. With max_jobs 1 the stuck run held the only one, so
+// the run asked for next never started. H1 keeps it here, being the older run,
+// and H2 gets it as soon as H1's work ends.
+func TestARunWhoseSessionIsGoneDoesNotHoldTheSlot(t *testing.T) {
+	g := newRig(t)
+	r := g.started("H1")
+	g.now = g.now.Add(time.Minute) // H2 queues behind H1, not ahead of it
+	g.ask("H2", "Add a Mode function to stats")
+	delete(g.d.sessions, r.Session)
+	g.tick()
+	if r.Session != "S2" || r.Step != StepWork || g.rn.Busy() != 1 {
+		t.Fatalf("run H1 = %+v, busy %d\nlog:\n%s", r, g.rn.Busy(), g.log.String())
+	}
+	if h2 := g.run("H2"); h2.Session != "" || !h2.Waiting {
+		t.Fatalf("run H2 = %+v: it holds no slot while H1 works", h2)
+	}
+	g.doAll(r, "# Plan\n")
+	g.tick()
+	if h1 := g.run("H1"); h1.Step != StepDone {
+		t.Fatalf("run H1 = %+v\nlog:\n%s", h1, g.log.String())
+	}
+	if h2 := g.run("H2"); h2.Session == "" || !h2.Prompted || g.rn.Busy() != 1 {
+		t.Errorf("run H2 = %+v, busy %d: H1's slot should have reached it\nlog:\n%s", h2, g.rn.Busy(), g.log.String())
+	}
+	if n := strings.Count(g.log.String(), "the session is gone"); n != 1 {
+		t.Errorf("the loss logged %d times, want once:\n%s", n, g.log.String())
+	}
+}
+
 
 // A session its stop gate held back is judged on what it left, as one that
 // ended its turn is.
