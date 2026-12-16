@@ -196,19 +196,41 @@ func (m model) onKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 }
 
-// onPromptKey handles the permission overlay, which takes every key so a stray
-// keystroke cannot scroll instead of answering.
+// onPromptKey handles the permission overlay, which takes every key: the only
+// things to do are read what is asked and answer it.
 func (m model) onPromptKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "y", "enter":
 		return m.answerPending(true, "")
 	case "n", "esc":
 		return m.answerPending(false, "denied from the terminal")
+	case "up", "k":
+		return m.scrollPrompt(-1), nil
+	case "down", "j":
+		return m.scrollPrompt(1), nil
+	case "pgup":
+		return m.scrollPrompt(-m.promptPage()), nil
+	case "pgdown", " ":
+		return m.scrollPrompt(m.promptPage()), nil
 	case "ctrl+c":
 		m.quitting = true
 		return m, tea.Quit
 	}
 	return m, nil
+}
+
+// scrollPrompt moves through a summary too long for the screen.
+func (m model) scrollPrompt(by int) model {
+	lines, room := m.promptLines()
+	p := *m.pending
+	p.scroll = max(min(m.promptScroll(len(lines), room)+by, len(lines)-room), 0)
+	m.pending = &p
+	return m
+}
+
+func (m model) promptPage() int {
+	_, room := m.promptLines()
+	return room
 }
 
 func (m model) onPickerKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {

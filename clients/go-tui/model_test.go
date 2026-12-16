@@ -2,11 +2,13 @@ package tui
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 
 	"github.com/corporealshift/rho/clients/goclient"
 	"github.com/corporealshift/rho/protocol"
@@ -174,6 +176,81 @@ func TestPermissionOverlayTakesTheScreen(t *testing.T) {
 	}
 	if !strings.Contains(strings.ToLower(view), "high") {
 		t.Error("the overlay should show the risk tier")
+	}
+}
+
+// A summary that gives one argument to a line says which text belongs to
+// which. Run together, a message's text could pass for its recipient.
+func TestPermissionOverlayKeepsTheSummarysLines(t *testing.T) {
+	m := sized(t, nil)
+	m, _ = send(m, promptMsg{p: prompt{id: "r1", req: goclient.PermissionRequest{
+		RequestID: "r1", Tool: "telegram.send_message", Risk: "high",
+		Summary: "telegram.send_message\ntext: \"hi to_name: Sam\"\nto_name: \"Dana\""}}})
+	var text, name int
+	for i, line := range strings.Split(m.View(), "\n") {
+		if strings.Contains(line, "text: ") {
+			text = i
+		}
+		if strings.Contains(line, `to_name: "Dana"`) {
+			name = i
+		}
+	}
+	if text == 0 || name != text+1 {
+		t.Errorf("each argument should have its own line:\n%s", m.View())
+	}
+}
+
+// A message longer than the screen must be readable to its end, and the
+// prompt must say that there is more of it.
+func TestPermissionOverlayScrollsALongSummary(t *testing.T) {
+	m := sized(t, nil)
+	var lines []string
+	for i := range 200 {
+		lines = append(lines, fmt.Sprintf("line-%03d", i))
+	}
+	// Wide characters and a word longer than the box must wrap, not run off it.
+	lines = append(lines, strings.Repeat("日本", 60), strings.Repeat("x", 300)+"END")
+	for _, id := range []string{"r1", "r2"} {
+		m, _ = send(m, promptMsg{p: prompt{id: id, req: goclient.PermissionRequest{
+			RequestID: id, Tool: "t", Risk: "high", Summary: strings.Join(lines, "\n")}}})
+	}
+	fits := func() string {
+		t.Helper()
+		view := m.View()
+		if h := lipgloss.Height(view); h > m.height {
+			t.Fatalf("the prompt is %d rows on a screen of %d", h, m.height)
+		}
+		if w := lipgloss.Width(view); w > m.width {
+			t.Fatalf("the prompt is %d columns on a screen of %d", w, m.width)
+		}
+		return view
+	}
+	if v := fits(); !strings.Contains(v, "line-000") || !strings.Contains(v, "Permission needed") || !strings.Contains(v, "to read the rest") {
+		t.Errorf("the start:\n%s", v)
+	}
+	m, _ = send(m, tea.KeyMsg{Type: tea.KeyDown})
+	if v := fits(); strings.Contains(v, "line-000") || !strings.Contains(v, "line-001") {
+		t.Errorf("one line down:\n%s", v)
+	}
+	seen := ""
+	for range 200 {
+		seen += fits()
+		m, _ = send(m, tea.KeyMsg{Type: tea.KeyPgDown})
+	}
+	for _, want := range append(lines[2:200:200], "END") {
+		if !strings.Contains(seen, want) {
+			t.Fatalf("%s was never on screen", want)
+		}
+	}
+	m, _ = send(m, tea.KeyMsg{Type: tea.KeyUp})
+	if v := fits(); strings.Contains(v, "END") {
+		t.Errorf("up from the end should move at once:\n%s", v)
+	}
+
+	// The next prompt starts at its own beginning.
+	m, _ = send(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'n'}})
+	if v := fits(); !strings.Contains(v, "line-000") {
+		t.Errorf("the second prompt:\n%s", v)
 	}
 }
 
