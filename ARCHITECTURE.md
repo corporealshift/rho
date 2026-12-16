@@ -30,7 +30,8 @@ The loop stops only when no module objects.
 6. **Stable prefix.** The prompt prefix changes only at compaction; dynamic state rides
    in tool results and in the Current state block after a summary.
 7. **One process boundary.** Daemon ↔ client. Nothing inside the daemon crosses a
-   process line.
+   process line, with one exception: `modules/mcp` runs MCP servers as child processes
+   and offers their tools. No hook and no policy crosses it, only tool calls.
 
 ## Layout
 
@@ -42,7 +43,7 @@ daemon/
   provider/               OpenAI-compatible streaming client, limits, usage
   tools/                  built-ins incl. task.update
   module/                 Module + hook interfaces, Host, registry, dispatch, boundary test
-  modules/                all.go (registration list) + skills/ guard/ verify/ report/ memory/ web/ ask/ watch/ vcs/ notes/ claude/ answer/ artifact/ loop/ clock/ prompt/ instructions/
+  modules/                all.go (registration list) + skills/ guard/ verify/ report/ memory/ web/ ask/ watch/ vcs/ notes/ claude/ answer/ artifact/ loop/ clock/ prompt/ instructions/ mcp/
   api/                    WebSocket JSON-RPC surface, fan-out, deltas, client requests
   notify/                 FCM
   workspace/              workspace key, trust, permission plumbing

@@ -143,10 +143,13 @@ type fakeAsker struct {
 	absent   bool
 	asked    int
 	question string
+	// summary and risk are what the last permission request showed.
+	summary, risk string
 }
 
-func (a *fakeAsker) Permission(_ context.Context, _ string, _ protocol.ToolCallData, _, _ string) (bool, string, bool) {
+func (a *fakeAsker) Permission(_ context.Context, _ string, _ protocol.ToolCallData, summary, risk string) (bool, string, bool) {
 	a.asked++
+	a.summary, a.risk = summary, risk
 	if a.absent {
 		return false, "no client is attached to session S1", false
 	}
