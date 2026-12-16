@@ -604,11 +604,18 @@ func (m model) overlay() string {
 		risk = badgeWarn.Render("medium")
 	}
 
+	lines, room := m.promptLines()
+	from := m.promptScroll(len(lines), room)
+
 	var b strings.Builder
 	b.WriteString(lipgloss.NewStyle().Bold(true).Render("Permission needed") + "\n\n")
 	fmt.Fprintf(&b, "%s  %s\n\n", risk, toolStyle.Render(p.req.Tool))
-	b.WriteString(wrap(p.req.Summary, 68) + "\n\n")
-	b.WriteString(badgeOK.Render("y") + " approve    " + badgeErr.Render("n") + " deny")
+	b.WriteString(strings.Join(lines[from:min(from+room, len(lines))], "\n") + "\n")
+	if len(lines) > room {
+		b.WriteString(badgeWarn.Render(fmt.Sprintf("lines %d-%d of %d · ↑ ↓ to read the rest",
+			from+1, from+room, len(lines))))
+	}
+	b.WriteString("\n" + badgeOK.Render("y") + " approve    " + badgeErr.Render("n") + " deny")
 	if n := len(m.queued); n > 0 {
 		b.WriteString(dim.Render(fmt.Sprintf("\n\n%d more waiting", n)))
 	}
@@ -620,24 +627,40 @@ func (m model) overlay() string {
 	return box
 }
 
-// wrap breaks text at width without splitting words, so a long command stays
-// readable in the box.
-func wrap(s string, width int) string {
-	words := strings.Fields(s)
-	if len(words) == 0 {
-		return s
+// What the permission prompt draws around the summary: across, its border and
+// padding; down, those and every line that is not the summary.
+const (
+	promptWidth        = 68
+	promptWidthChrome  = 8
+	promptHeightChrome = 10
+)
+
+// promptLines is the summary wrapped to the box, and how many of its lines fit
+// on the screen at once. Its own line breaks are kept: a summary that gives one
+// argument to a line says which text belongs to which, and run together, the
+// text of one could pass for another.
+func (m model) promptLines() (lines []string, room int) {
+	width := promptWidth
+	if m.width > 0 {
+		width = max(min(width, m.width-promptWidthChrome), 20)
 	}
-	var lines []string
-	line := words[0]
-	for _, w := range words[1:] {
-		if len(line)+1+len(w) > width {
-			lines = append(lines, line)
-			line = w
-			continue
-		}
-		line += " " + w
+	for _, line := range strings.Split(m.pending.req.Summary, "\n") {
+		lines = append(lines, wrapStyled(line, width)...)
 	}
-	return strings.Join(append(lines, line), "\n")
+	if m.height <= 0 {
+		return lines, len(lines)
+	}
+	room = m.height - promptHeightChrome
+	if len(m.queued) > 0 {
+		room -= 2
+	}
+	return lines, max(room, 1)
+}
+
+// promptScroll is the first line showing. A terminal taller than it was when
+// the person scrolled must not show blank lines past the end.
+func (m model) promptScroll(lines, room int) int {
+	return max(min(m.pending.scroll, lines-room), 0)
 }
 
 // shortID is the tail of a ULID, which is enough to tell sessions apart.

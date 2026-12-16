@@ -23,6 +23,8 @@ const (
 type prompt struct {
 	id  any // the JSON-RPC id to answer with
 	req goclient.PermissionRequest
+	// scroll is how far down a summary too long for the screen has been read.
+	scroll int
 }
 
 // model is the whole TUI state. It holds no session state of its own: the
