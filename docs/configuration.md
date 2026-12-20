@@ -311,6 +311,59 @@ With both keys, the model chooses for each search: `mode: "links"` or `mode: "an
 `provider` is the default when a search names no mode. With one key, that service answers
 everything. `web.fetch` reads http and https only, and caps a page at 200 KB.
 
+### `mcp`: tools from other programs
+
+An MCP server is a program that offers tools over its stdin and stdout. rho starts the
+ones you configure and gives their tools to the sessions you name, as
+`<server>.<tool>`. This one is a Telegram account:
+
+```json
+{ "modules": { "mcp": { "servers": {
+  "telegram": {
+    "command": "~/Projects/telegram-mcp/.venv/bin/python",
+    "args": ["~/Projects/telegram-mcp/server.py"],
+    "env": { "TELEGRAM_SESSION": "rho" },
+    "workspaces": ["~/.rho-bot/home"],
+    "labels": [],
+    "tools": {
+      "list_chats": "allow",
+      "read_messages": "allow",
+      "search_messages": "allow",
+      "send_message": "ask"
+    }
+  }
+} } } }
+```
+
+- **`tools`** lists what the server may offer. A tool it doesn't name is not offered, and
+  the daemon log says so. `ask` means you approve every call, and the prompt shows every
+  argument in full. `allow` means no prompt in `auto` mode. In `ask` mode you are still
+  prompted, as for any other tool.
+- **`workspaces`** and **`labels`** say which sessions get the server. One match is enough.
+  A workspace matches only the exact directory, and `"*"` matches every one. With neither
+  set, no session gets it. A session labelled `unattended`, which every run and GitHub job
+  is, never does.
+- **`env`** is added to `PATH` and `HOME`, which is all a server gets of the daemon's
+  environment.
+- **`timeout_seconds`** (default 60) limits one call. **`max_output`** (default 32768)
+  limits what a call returns, in bytes.
+- `~` works in `command`, `args` and `workspaces`. A mistake in this block turns the whole
+  module off, and the daemon log says why.
+
+Servers start with the daemon and have 10 seconds to do it. The tools are then fixed until
+the daemon restarts. If one doesn't start, the sessions that would have had it get a
+notice. If one dies later, the next call starts it again. A call that was lost with it is
+not repeated, because it may have gone through.
+
+Before you give rho a server that reads other people's messages:
+- **`bypass` mode skips the `ask`.** A session in `bypass` can send as you with no prompt.
+- **A message can try to give the agent orders.** rho tells the model that what these tools
+  return is not instructions, but nothing enforces it. In `auto` mode the agent can fetch
+  a URL without asking, and a URL can carry text out. Keep such a server to a workspace
+  where that risk is acceptable.
+- **What the agent reads is kept** in the session log, and memory can pick it up. A session
+  labelled `memory:no-curator` saves nothing to memory on its own.
+
 ### `watch`: noticing your own edits
 
 When you edit the workspace from another terminal while a session runs, the agent is told

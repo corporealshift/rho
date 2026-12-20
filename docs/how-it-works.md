@@ -107,7 +107,8 @@ Modules add:
 - `notes.write` and `notes.delete`;
 - `artifact`;
 - `claude.ask`, when the `claude` CLI is on PATH;
-- `web.search` and `web.fetch`, when a key is configured.
+- `web.search` and `web.fetch`, when a key is configured;
+- the tools of any MCP servers you configure, in the sessions you give them to.
 
 ## Clients
 

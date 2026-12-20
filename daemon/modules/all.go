@@ -10,6 +10,7 @@ import (
 	"github.com/corporealshift/rho/daemon/modules/guard"
 	"github.com/corporealshift/rho/daemon/modules/instructions"
 	"github.com/corporealshift/rho/daemon/modules/loop"
+	"github.com/corporealshift/rho/daemon/modules/mcp"
 	"github.com/corporealshift/rho/daemon/modules/memory"
 	"github.com/corporealshift/rho/daemon/modules/notes"
 	"github.com/corporealshift/rho/daemon/modules/prompt"
@@ -25,7 +26,8 @@ import (
 // dispatch order. Adding a module is one import and one line here.
 // Order matters for the gates. guard runs before verify because broad safety
 // policy should decide before narrow verification does, and the first Deny on
-// a tool call wins.
+// a tool call wins. mcp runs before guard because the first Ask is the one a
+// person sees, and only mcp's shows what is about to be sent.
 var All = []module.Module{
 	&skills.Module{},
 	&clock.Module{},
@@ -39,6 +41,7 @@ var All = []module.Module{
 	&web.Module{},
 	&artifact.Module{},
 	&vcs.Module{},
+	&mcp.Module{},
 	&answer.Module{},
 	&guard.Module{},
 	&verify.Module{},

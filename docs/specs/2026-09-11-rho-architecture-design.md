@@ -34,6 +34,10 @@ lifecycle/config/storage. Section 22 records the owner's answers of 2026-09-11.
 Changes made to this document after its 2026-09-11 approval are listed here and marked
 inline at the section they affect.
 
+- **2026-12-15 — §14.6 The `mcp` module is a `SessionToolProvider`, not a
+  `ToolProvider`.** The door §14.6 left open is built. `ToolProvider` would have offered
+  a personal account to every session, unattended runs included, and a clash of tool
+  names would have stopped the daemon starting. See `2026-12-15-mcp-module-design.md`.
 - **2026-09-14 — §8/§14.2 A module's data directory is `~/.rho/<name>/`, not
   `~/.rho/modules/<name>/`.** Decided while implementing P3, on the owner's call: rho's
   data belongs in `~/.rho` organised by what it is, not buried under the module that
@@ -802,7 +806,7 @@ multi-author problem rho does not have.
 adapter that implements them by proxying to a subprocess over JSON-RPC is how
 non-Go code or MCP servers would attach later. When MCP is wanted, an `mcp` module
 implementing `ToolProvider` *is* that adapter, and it is the one place a subprocess
-boundary belongs.
+boundary belongs. (Built 2026-12-15, as a `SessionToolProvider`: see the amendments.)
 
 ### 14.7 The modules
 
@@ -813,6 +817,7 @@ boundary belongs.
 | `verify` | `ToolGate`, `StopGate`, `Reporter` | §10: `require_done_when`, mechanical task checks, open-task veto, goal judge, workspace gate, dirty-tree veto. |
 | `report` | `Reporter` | `files_touched`, `commits`, `tree_dirty`. |
 | `loop` | `ToolGate`, `RequestHook` | Repetition: an identical write or edit gets a notice, then a refusal, then `Halt`; a check failing the same way after edits, or returning the same output while nothing changes, gets a notice and is never refused. See `2026-09-23-loop-module-design.md`. |
+| `mcp` | `SessionToolProvider`, `ToolGate`, `SessionStarter`, `CompactionHook`, `RequestHook` | Runs the configured MCP servers as child processes and offers their tools to the sessions the config names. A tool marked `ask` shows every argument in its prompt. See `2026-12-15-mcp-module-design.md`. |
 | `memory` | `SessionStarter`, `ToolProvider`, `CompactionHook`, `SessionEnder`; later `RequestHook` for automatic recall | §11. |
 
 Nothing here is a "default." These are the modules. Each has a config section and an
