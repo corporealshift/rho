@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/corporealshift/rho/clients/goclient"
 	"github.com/corporealshift/rho/protocol"
 )
 
@@ -67,6 +68,9 @@ type fakeDaemon struct {
 	// every call, failed or not.
 	statusErr   error
 	statusCalls int
+	// stateErr, when set, is what State answers with for a session it does
+	// have: a daemon that is down, or restarting.
+	stateErr error
 	// reads is the cursor of each EventsAfter call.
 	reads []string
 }
@@ -187,8 +191,25 @@ func (d *fakeDaemon) SendPrompt(_ context.Context, id, text string, n int) error
 	return nil
 }
 
+// session is what Handler.getSession is: every method that names a session
+// answers an id it does not have with -32001, and a run whose history names a
+// session the daemon lost has to be told so, not crash the fake.
+func (d *fakeDaemon) session(id string) (*fakeSession, error) {
+	s, ok := d.sessions[id]
+	if !ok {
+		return nil, &goclient.RPCError{Code: protocol.CodeSessionNotFound, Message: id}
+	}
+	return s, nil
+}
+
 func (d *fakeDaemon) State(_ context.Context, id string) (protocol.State, error) {
-	s := d.sessions[id]
+	s, err := d.session(id)
+	if err != nil {
+		return protocol.State{}, err
+	}
+	if d.stateErr != nil {
+		return protocol.State{}, d.stateErr
+	}
 	st := protocol.State{State: s.state}
 	switch {
 	case s.met:
@@ -200,11 +221,19 @@ func (d *fakeDaemon) State(_ context.Context, id string) (protocol.State, error)
 }
 
 func (d *fakeDaemon) Events(_ context.Context, id string) ([]protocol.Event, error) {
-	return slices.Clone(d.sessions[id].log), nil
+	s, err := d.session(id)
+	if err != nil {
+		return nil, err
+	}
+	return slices.Clone(s.log), nil
 }
 
 func (d *fakeDaemon) EventsAfter(_ context.Context, id, after string) ([]protocol.Event, error) {
-	log := d.sessions[id].log
+	s, err := d.session(id)
+	if err != nil {
+		return nil, err
+	}
+	log := s.log
 	d.reads = append(d.reads, after)
 	if after == "" {
 		return slices.Clone(log), nil
@@ -218,7 +247,11 @@ func (d *fakeDaemon) EventsAfter(_ context.Context, id, after string) ([]protoco
 }
 
 func (d *fakeDaemon) Stop(_ context.Context, id string) error {
-	d.sessions[id].state = protocol.StateCompleted
+	s, err := d.session(id)
+	if err != nil {
+		return err
+	}
+	s.state = protocol.StateCompleted
 	return nil
 }
 
@@ -844,6 +877,105 @@ func TestASessionThatEndsIsReplacedAndCarriesOn(t *testing.T) {
 	}
 	if p := g.d.sessions["S2"].prompts[0]; !strings.Contains(p, "1. **Plan.**") || !strings.Contains(p, "carry on from the first unticked task") {
 		t.Errorf("the new session should get the whole work prompt:\n%s", p)
+	}
+}
+
+// Seen live: a daemon restart left a run prompted on a session the daemon no
+// longer had. Every poll read the same id and got the same -32001, so the run
+// never moved on and, still counted as busy, held its slot for four days.
+func TestARunWhoseSessionNoLongerExistsIsNotRetried(t *testing.T) {
+	g := newRig(t)
+	r := g.started("H1")
+	delete(g.d.sessions, r.Session)
+	if err := g.rn.Advance(context.Background(), g.d); err != nil {
+		t.Fatalf("advance: %v\nlog:\n%s", err, g.log.String())
+	}
+	if r.Step != StepWork || !r.Waiting || r.Prompted || r.Attempt != 1 {
+		t.Fatalf("run = %+v\nlog:\n%s", r, g.log.String())
+	}
+	if g.rn.Busy() != 0 || g.rn.Waiting() != 1 {
+		t.Errorf("busy %d, waiting %d: a run with no session to read holds no slot", g.rn.Busy(), g.rn.Waiting())
+	}
+	if n := strings.Count(g.log.String(), "the session is gone"); n != 1 {
+		t.Errorf("the loss logged %d times, want once:\n%s", n, g.log.String())
+	}
+}
+
+// It is judged as a session that ended is: what the lost one committed stays,
+// the rest goes, and the new session carries on from it.
+func TestARunWhoseSessionNoLongerExistsIsReplacedAndCarriesOn(t *testing.T) {
+	g := newRig(t)
+	r := g.started("H1")
+	g.git.commit("session: plan", r.File(PlanFile))
+	head := g.git.log[len(g.git.log)-1].sha
+	g.git.dirty["scratch.txt"] = true
+	delete(g.d.sessions, "S1")
+	g.tick()
+	if r.Step != StepWork || r.Attempt != 1 || len(g.d.order) != 2 || r.Session != "S2" {
+		t.Fatalf("run = %+v, sessions %d\nlog:\n%s", r, len(g.d.order), g.log.String())
+	}
+	if g.git.log[len(g.git.log)-1].sha != head || len(g.git.dirty) != 0 {
+		t.Errorf("the committed work should stay and the rest go: log %v, dirty %v", g.git.log, g.git.dirty)
+	}
+	if p := g.d.sessions["S2"].prompts[0]; !strings.Contains(p, "1. **Plan.**") || !strings.Contains(p, "carry on from the first unticked task") {
+		t.Errorf("the new session should get the whole work prompt:\n%s", p)
+	}
+	if !strings.Contains(g.log.String(), "session S1 cannot be prompted again") {
+		t.Errorf("the new session is made without saying why:\n%s", g.log.String())
+	}
+}
+
+// The slot is the point. With max_jobs 1 the stuck run held the only one, so
+// the run asked for next never started. H1 keeps it here, being the older run,
+// and H2 gets it as soon as H1's work ends.
+func TestARunWhoseSessionIsGoneDoesNotHoldTheSlot(t *testing.T) {
+	g := newRig(t)
+	r := g.started("H1")
+	g.now = g.now.Add(time.Minute) // H2 queues behind H1, not ahead of it
+	g.ask("H2", "Add a Mode function to stats")
+	delete(g.d.sessions, r.Session)
+	g.tick()
+	if r.Session != "S2" || r.Step != StepWork || g.rn.Busy() != 1 {
+		t.Fatalf("run H1 = %+v, busy %d\nlog:\n%s", r, g.rn.Busy(), g.log.String())
+	}
+	if h2 := g.run("H2"); h2.Session != "" || !h2.Waiting {
+		t.Fatalf("run H2 = %+v: it holds no slot while H1 works", h2)
+	}
+	g.doAll(r, "# Plan\n")
+	g.tick()
+	if h1 := g.run("H1"); h1.Step != StepDone {
+		t.Fatalf("run H1 = %+v\nlog:\n%s", h1, g.log.String())
+	}
+	if h2 := g.run("H2"); h2.Session == "" || !h2.Prompted || g.rn.Busy() != 1 {
+		t.Errorf("run H2 = %+v, busy %d: H1's slot should have reached it\nlog:\n%s", h2, g.rn.Busy(), g.log.String())
+	}
+	if n := strings.Count(g.log.String(), "the session is gone"); n != 1 {
+		t.Errorf("the loss logged %d times, want once:\n%s", n, g.log.String())
+	}
+}
+
+// A session that is still on disk is not thrown away because one read failed.
+// A daemon that is down, or restarting, answers with a transport error, and
+// the next poll gets an answer; dropping the session then would lose one that
+// is still working.
+func TestAStateReadThatFailsForAnotherReasonKeepsTheRunAsItIs(t *testing.T) {
+	g := newRig(t)
+	r := g.started("H1")
+	g.d.stateErr = errors.New("connection refused")
+	for i := range 2 {
+		err := g.rn.Advance(context.Background(), g.d)
+		if err == nil || !strings.Contains(err.Error(), "connection refused") {
+			t.Fatalf("advance %d = %v, want the daemon's own error\nlog:\n%s", i+1, err, g.log.String())
+		}
+		if r.Session != "S1" || !r.Prompted || r.Waiting || r.Attempt != 0 {
+			t.Fatalf("advance %d: run = %+v: a session that is still there is kept", i+1, r)
+		}
+		if g.rn.Busy() != 1 || len(g.d.order) != 1 {
+			t.Fatalf("advance %d: busy %d, sessions %d: the run keeps its slot and no new session is made", i+1, g.rn.Busy(), len(g.d.order))
+		}
+	}
+	if strings.Contains(g.log.String(), "the session is gone") {
+		t.Errorf("a read that failed for another reason was called a lost session:\n%s", g.log.String())
 	}
 }
 
