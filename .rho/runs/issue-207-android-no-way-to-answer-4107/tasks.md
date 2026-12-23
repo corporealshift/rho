@@ -29,7 +29,7 @@
   with the typed text, Send disabled on blank input, and while waiting the
   note shows and no choice tap or Send answers.
 
-- [ ] Finish: the full gate
+- [x] Finish: the full gate
   `go build ./... && go vet ./... && go test ./... && gofmt -l .` (CI has no
   Android job) plus `clients/android` unit tests offline; fix and commit
   anything that fails.
