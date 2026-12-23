@@ -33,3 +33,8 @@
   `go build ./... && go vet ./... && go test ./... && gofmt -l .` (CI has no
   Android job) plus `clients/android` unit tests offline; fix and commit
   anything that fails.
+
+## Blockers from the final review
+
+- [ ] Test that a question answered with no connection reaches the daemon
+  The fix for this issue is the wiring in clients/android/app/src/main/java/com/rho/client/ui/RhoViewModel.kt: answerQuestion (line 364), sendAnswers (line 337) and the Incoming.Ask branch of pump (line 295). No test covers any of it. PromptAnswersTest only exercises the store, and AskSheetTest only exercises the sheet with `waiting` passed in by hand. If answerQuestion went back to `val c = client ?: return`, or sendAnswers stopped removing the question from _asks, every test would still pass and the reported bug would be back. Add a test that drives the real path: a Robolectric test of RhoViewModel against the existing FakeDaemon, or of this logic moved somewhere testable. It must show three things. (1) Answering while disconnected keeps the question pending and its request id in unsentPromptAnswers. On the next connection the daemon receives the {"answer": ...} reply under the request's id, and the popup closes. (2) Answering while connected sends the reply and closes the popup. (3) A question asked again after it was answered here gets the same answer automatically and is not shown again.
