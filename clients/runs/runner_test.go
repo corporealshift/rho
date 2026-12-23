@@ -1347,6 +1347,58 @@ func TestARerunThatQueuesThenPassesEndsTheRun(t *testing.T) {
 	}
 }
 
+// The same failed checks on the same head sha are the checks already judged:
+// a fix push that committed nothing must not re-enter ci-fix from them. A new
+// run link is a new set, and is judged again.
+func TestChecksAlreadyJudgedOnAnUnchangedHeadDoNotReenterCiFix(t *testing.T) {
+	g := newRig(t)
+	judged := poll{state: "OPEN", head: "h1", checks: []Check{
+		{Name: "lint", State: "FAILURE", Link: "https://github.com/kyle/x/actions/runs/42/job/1"},
+		{Name: "build", State: "SUCCESS"}}}
+	g.gh.polls = []poll{judged}
+	r := g.opened("H1")
+	if r.Step != StepCIFix || r.CIFixes != 1 {
+		t.Fatalf("run = %+v\nlog:\n%s", r, g.log.String())
+	}
+	g.gh.polls = []poll{judged}
+	g.finish(nil) // the fix committed nothing
+	g.tick()
+	if r.Step != StepCI || r.CIFixes != 1 {
+		t.Errorf("the stale checks judged again: run = %+v\nlog:\n%s", r, g.log.String())
+	}
+	if !strings.Contains(g.log.String(), "nothing new") {
+		t.Errorf("the wait was not logged:\n%s", g.log.String())
+	}
+	// A new run link is a new set: judged, and the loop goes on.
+	g.gh.polls = []poll{{state: "OPEN", head: "h1", checks: []Check{
+		{Name: "lint", State: "FAILURE", Link: "https://github.com/kyle/x/actions/runs/43/job/1"},
+		{Name: "build", State: "SUCCESS"}}}}
+	g.finish(map[string]string{"stats.go": "x"})
+	g.tick()
+	if r.Step != StepCIFix || r.CIFixes != 2 {
+		t.Errorf("a new run link did not judge again: run = %+v\nlog:\n%s", r, g.log.String())
+	}
+}
+
+// A pass is never gated by the previous fail's fingerprint: a rerun can
+// legitimately pass on the head the fail was judged on.
+func TestAPassOnTheJudgedHeadIsNotGated(t *testing.T) {
+	g := newRig(t)
+	g.gh.polls = []poll{{state: "OPEN", head: "h1", checks: []Check{
+		{Name: "lint", State: "FAILURE", Link: "https://github.com/kyle/x/actions/runs/42/job/1"}}}}
+	r := g.opened("H1")
+	if r.Step != StepCIFix {
+		t.Fatalf("run = %+v", r)
+	}
+	g.finish(map[string]string{"stats.go": "fixed"})
+	g.gh.polls = []poll{{state: "OPEN", head: "h1", checks: []Check{
+		{Name: "lint", State: "SUCCESS"}}}}
+	g.tick()
+	if r.Step != StepDone {
+		t.Errorf("the pass was gated: run = %+v\nlog:\n%s", r, g.log.String())
+	}
+}
+
 func TestCIPendingThenPassing(t *testing.T) {
 	g := newRig(t)
 	g.gh.polls = []poll{pending, pending}

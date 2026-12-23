@@ -33,7 +33,7 @@
   no ci-fix round, is rerun, and blocks the run at ci after the bound; the
   same cancelled check twice in a row counts once; a refused rerun still
   blocks; a rerun that queues and then passes ends the run done; resume rows.
-- [ ] 5. Do not judge checks already judged on an unchanged head
+- [x] 5. Do not judge checks already judged on an unchanged head
   `ci()` waits — logging once via `Stale` — when the head sha and the failed
   fingerprint equal the last judgment's, and records head and fingerprint on
   every fail judgment. A pass is never gated and clears the infra fields.

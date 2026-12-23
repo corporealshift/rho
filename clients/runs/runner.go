@@ -995,7 +995,7 @@ const infraRetry = 10 * time.Minute
 
 // ci polls the PR's checks once.
 func (rn *Runner) ci(ctx context.Context, r *Run) Outcome {
-	result, _, failed, err := rn.pollCI(ctx, r.Worktree, r.PR, r.CISince)
+	result, head, failed, err := rn.pollCI(ctx, r.Worktree, r.PR, r.CISince)
 	switch {
 	case err != nil:
 		return Outcome{Why: err.Error()}
@@ -1007,10 +1007,23 @@ func (rn *Runner) ci(ctx context.Context, r *Run) Outcome {
 			return o
 		}
 		r.InfraWaits, r.InfraSeen, r.InfraAt = 0, "", time.Time{}
+		// Checks already judged on an unchanged head are not new: a no-op
+		// fix push left them exactly as they were, and judging them again is
+		// the loop that burned five fix sessions on PR #209.
+		if head != "" && head == r.JudgedHead && fp == r.JudgedFailed {
+			if !r.Stale {
+				r.Stale = true
+				rn.logf("run %s: CI has nothing new since it was last judged; waiting", r.Home)
+			}
+			return Outcome{Wait: true}
+		}
+		r.JudgedHead, r.JudgedFailed, r.Stale = head, fp, false
 		r.Output = rn.failures(ctx, r.Worktree, failed)
 		rn.logf("run %s: CI failed", r.Home)
 		return Outcome{OK: true, CI: result, Note: r.Output}
 	case result == CIPass:
+		// A pass is never gated: a rerun can legitimately pass on the head
+		// a fail was judged on.
 		r.InfraWaits, r.InfraSeen, r.InfraAt = 0, "", time.Time{}
 		rn.logf("run %s: CI passed", r.Home)
 	}
