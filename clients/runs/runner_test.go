@@ -443,8 +443,10 @@ type fakeGH struct {
 	// an empty log for a check whose job never started; an id absent here gets
 	// the default non-empty log.
 	logTexts map[string]string
-	// reruns are each run id Rerun was asked for.
-	reruns []string
+	// reruns are each run id Rerun was asked for, whether it was refused or
+	// not; rerunErr, when set, is what every Rerun refuses with.
+	reruns   []string
+	rerunErr error
 	// issueComments are "#n: body".
 	issueComments []string
 	// existing is a PR already open for the run's branch, by number; zero
@@ -504,7 +506,7 @@ func (g *fakeGH) FailedLog(_ context.Context, _, id string) (string, error) {
 
 func (g *fakeGH) Rerun(_ context.Context, _, id string) error {
 	g.reruns = append(g.reruns, id)
-	return nil
+	return g.rerunErr
 }
 
 var (
@@ -1225,6 +1227,123 @@ func TestFakeGHServesHeadEmptyLogsAndReruns(t *testing.T) {
 	}
 	if err := g.Rerun(context.Background(), "C:/w", "99"); err != nil || !slices.Equal(g.reruns, []string{"99"}) {
 		t.Errorf("rerun recorded %q, %v", g.reruns, err)
+	}
+}
+
+// cancelledNoLog is a gate check queued, never given a runner, and cancelled
+// with an empty log — run 01MAGF48X…, PR #209.
+func cancelledNoLog(job int) poll {
+	return poll{state: "OPEN", head: "h1", checks: []Check{
+		{Name: "gate (macos)", State: "CANCELLED",
+			Link: fmt.Sprintf("https://github.com/kyle/x/actions/runs/99/job/%d", job)}}}
+}
+
+// A check whose job never started is rerun and waited on, never sent to a
+// ci-fix session that would have nothing to fix; after the bound the run is
+// blocked at ci with a clear reason. Pending polls in between — a rerun that
+// queued and was cancelled again — neither reset the count nor let the same
+// cancellation count twice.
+func TestACancelledCheckWithNoLogNeverStartsCiFix(t *testing.T) {
+	g := newRig(t)
+	g.gh.logTexts = map[string]string{"99": ""}
+	for job := 1; job <= maxInfraWaits+1; job++ {
+		g.gh.polls = append(g.gh.polls, cancelledNoLog(job), pending)
+	}
+	r := g.opened("H1") // the first cancellation: rerun asked for
+	if r.Step != StepCI {
+		t.Fatalf("run = %+v\nlog:\n%s", r, g.log.String())
+	}
+	if r.CIFixes != 0 || len(g.gh.reruns) != 1 || r.InfraWaits != 1 {
+		t.Fatalf("run = %+v, reruns %q", r, g.gh.reruns)
+	}
+	for range maxInfraWaits {
+		g.tick() // the rerun queued: pending counts nothing
+		if r.Step != StepCI {
+			t.Fatalf("run = %+v\nlog:\n%s", r, g.log.String())
+		}
+		g.now = g.now.Add(infraRetry)
+		g.tick() // cancelled again, a new job link: counted, rerun asked
+	}
+	if len(g.gh.reruns) != maxInfraWaits {
+		t.Errorf("reruns %q, want %d", g.gh.reruns, maxInfraWaits)
+	}
+	if r.Step != StepFailed || r.FailedAt != StepCI || r.CIFixes != 0 {
+		t.Errorf("run = %+v\nlog:\n%s", r, g.log.String())
+	}
+	if !strings.Contains(r.Why, "never started") || !strings.Contains(r.Why, "gate (macos)") {
+		t.Errorf("why = %q", r.Why)
+	}
+}
+
+// The same cancelled check, same link, in consecutive polls is counted once:
+// GitHub shows it until a rerun replaces it, and counting every poll would
+// end the run within three polls of the first cancellation.
+func TestTheSameCancelledCheckIsCountedOnce(t *testing.T) {
+	g := newRig(t)
+	g.gh.logTexts = map[string]string{"99": ""}
+	one := cancelledNoLog(1)
+	for range maxInfraWaits + 2 {
+		g.gh.polls = append(g.gh.polls, one)
+	}
+	r := g.opened("H1")
+	g.tick()
+	g.tick()
+	if len(g.gh.reruns) != 1 || r.InfraWaits != 1 || r.Step != StepCI {
+		t.Errorf("run = %+v, reruns %q", r, g.gh.reruns)
+	}
+	g.now = g.now.Add(infraRetry)
+	g.tick()
+	if len(g.gh.reruns) != 2 || r.InfraWaits != 2 {
+		t.Errorf("run = %+v, reruns %q", r, g.gh.reruns)
+	}
+}
+
+// A rerun GitHub refuses is logged and paced by infraRetry, and the bound
+// still ends the run.
+func TestARefusedRerunStillBlocks(t *testing.T) {
+	g := newRig(t)
+	g.gh.logTexts = map[string]string{"99": ""}
+	g.gh.rerunErr = errors.New("could not rerun: run not completed")
+	one := cancelledNoLog(1)
+	for range maxInfraWaits + 1 {
+		g.gh.polls = append(g.gh.polls, one)
+	}
+	r := g.opened("H1")
+	if r.Step != StepCI {
+		t.Fatalf("run = %+v", r)
+	}
+	for range maxInfraWaits {
+		g.now = g.now.Add(infraRetry)
+		g.tick()
+	}
+	if len(g.gh.reruns) != maxInfraWaits {
+		t.Errorf("reruns %q, want %d", g.gh.reruns, maxInfraWaits)
+	}
+	if r.Step != StepFailed || r.FailedAt != StepCI || r.CIFixes != 0 {
+		t.Errorf("run = %+v\nlog:\n%s", r, g.log.String())
+	}
+	if !strings.Contains(g.log.String(), "could not rerun") {
+		t.Errorf("the refusal was not logged:\n%s", g.log.String())
+	}
+}
+
+// A rerun that gets the check started ends it: the run waits through the
+// queue — which does not reset the count — and passes.
+func TestARerunThatQueuesThenPassesEndsTheRun(t *testing.T) {
+	g := newRig(t)
+	g.gh.logTexts = map[string]string{"99": ""}
+	g.gh.polls = []poll{cancelledNoLog(1), pending}
+	r := g.opened("H1")
+	if r.Step != StepCI || r.InfraWaits != 1 || len(g.gh.reruns) != 1 {
+		t.Fatalf("run = %+v, reruns %q", r, g.gh.reruns)
+	}
+	g.tick()
+	if r.Step != StepCI || r.InfraWaits != 1 {
+		t.Errorf("a pending poll moved the run or the count: %+v", r)
+	}
+	g.tick() // nothing left to poll: the checks passed
+	if r.Step != StepDone || r.InfraWaits != 0 {
+		t.Errorf("run = %+v\nlog:\n%s", r, g.log.String())
 	}
 }
 

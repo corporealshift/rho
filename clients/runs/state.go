@@ -156,13 +156,17 @@ type Run struct {
 	// ones already judged on an unchanged head (a no-op fix push, say).
 	JudgedHead   string `json:"judged_head,omitempty"`
 	JudgedFailed string `json:"judged_failed,omitempty"`
-	// InfraWaits is how many polls in a row have found a check whose job
-	// never got a runner, each having asked for a rerun; Stale is whether
-	// the run has been told it is waiting on checks already judged. Both
-	// start again whenever a poll finds something other than the same old
-	// story, and Resume clears them.
-	InfraWaits int  `json:"infra_waits,omitempty"`
-	Stale      bool `json:"stale,omitempty"`
+	// InfraWaits counts how many times a check whose job never got a runner
+	// has been found and rerun; InfraSeen is the fingerprint of the checks
+	// last counted and InfraAt when they were, so the same cancellation is
+	// counted once — and again only once infraRetry has passed, which paces a
+	// refused rerun the same way. Stale is whether the run has been told it
+	// is waiting on checks already judged. Both start again whenever a poll
+	// finds something other than the same old story, and Resume clears them.
+	InfraWaits int       `json:"infra_waits,omitempty"`
+	InfraSeen  string    `json:"infra_seen,omitempty"`
+	InfraAt    time.Time `json:"infra_at,omitzero"`
+	Stale      bool      `json:"stale,omitempty"`
 
 	// Issue is the GitHub issue the run was asked for, if any, and Reported
 	// whether the issue has been told how the run ended.

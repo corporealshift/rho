@@ -983,6 +983,16 @@ func (rn *Runner) perform(ctx context.Context, d Daemon, r *Run) (Outcome, error
 // deciding the repository has no CI.
 const noChecksWait = 10 * time.Minute
 
+// maxInfraWaits is how many times a check whose job never got a runner is
+// counted and rerun before the run is blocked as starved.
+const maxInfraWaits = 3
+
+// infraRetry is how long a set of never-started checks must stay unchanged
+// before the next detection counts again: the same cancellation is counted
+// once, but a cancelled check that stays cancelled, or a rerun GitHub
+// refuses, is counted again at this pace until the bound ends the run.
+const infraRetry = 10 * time.Minute
+
 // ci polls the PR's checks once.
 func (rn *Runner) ci(ctx context.Context, r *Run) Outcome {
 	result, _, failed, err := rn.pollCI(ctx, r.Worktree, r.PR, r.CISince)
@@ -992,13 +1002,77 @@ func (rn *Runner) ci(ctx context.Context, r *Run) Outcome {
 	case result == CIPending:
 		return Outcome{Wait: true}
 	case result == CIFail:
+		fp := checkFingerprint(failed)
+		if o, starved := rn.starved(ctx, r, failed, fp); starved {
+			return o
+		}
+		r.InfraWaits, r.InfraSeen, r.InfraAt = 0, "", time.Time{}
 		r.Output = rn.failures(ctx, r.Worktree, failed)
 		rn.logf("run %s: CI failed", r.Home)
 		return Outcome{OK: true, CI: result, Note: r.Output}
 	case result == CIPass:
+		r.InfraWaits, r.InfraSeen, r.InfraAt = 0, "", time.Time{}
 		rn.logf("run %s: CI passed", r.Home)
 	}
 	return Outcome{OK: true, CI: result}
+}
+
+// starved judges a failed set of checks whose jobs may never have started:
+// every one in an infra state, and every one showing no log content. When
+// they are, the run does not go to ci-fix — the fix would have nothing to
+// fix. The first detection asks GitHub to rerun each Actions run behind the
+// checks and waits; the same set is not counted again until infraRetry has
+// passed; at maxInfraWaits the run is blocked at ci as starved. The bool
+// says whether the outcome is starved's and not the caller's.
+func (rn *Runner) starved(ctx context.Context, r *Run, failed []Check, fp string) (Outcome, bool) {
+	for _, c := range failed {
+		if !infraFailed(c) {
+			return Outcome{}, false
+		}
+	}
+	if fp == r.InfraSeen && rn.Now().Sub(r.InfraAt) < infraRetry {
+		return Outcome{Wait: true}, true
+	}
+	var ids []string
+	seen := map[string]bool{}
+	for _, c := range failed {
+		if id := RunID(c.Link); id != "" && !seen[id] {
+			seen[id] = true
+			ids = append(ids, id)
+		}
+	}
+	// A log with content says a job did start, so this is a failure of the
+	// code's, however the check is concluded. An error counts as empty: the
+	// log cannot say the job ran either.
+	for _, id := range ids {
+		log, err := rn.GH.FailedLog(ctx, r.Worktree, id)
+		if err == nil && strings.TrimSpace(log) != "" {
+			return Outcome{}, false
+		}
+	}
+	if r.InfraWaits >= maxInfraWaits {
+		names := make([]string, 0, len(failed))
+		for _, c := range failed {
+			names = append(names, c.Name+" ("+strings.ToUpper(c.State)+")")
+		}
+		return Outcome{OK: true, CI: CIStarved,
+			Why: fmt.Sprintf("runner starved: %s never started after %d reruns",
+				strings.Join(names, ", "), r.InfraWaits)}, true
+	}
+	for _, id := range ids {
+		if err := rn.GH.Rerun(ctx, r.Worktree, id); err != nil {
+			rn.logf("run %s: rerunning %s: %v", r.Home, id, err)
+		}
+	}
+	r.InfraWaits++
+	r.InfraSeen, r.InfraAt = fp, rn.Now()
+	rn.logf("run %s: %d of %d: the checks' jobs never got a runner; rerun asked for, waiting",
+		r.Home, r.InfraWaits, maxInfraWaits)
+	// A wait is not saved otherwise, and the count must outlive this poll.
+	if err := rn.save(r); err != nil {
+		return Outcome{Why: err.Error()}, true
+	}
+	return Outcome{Wait: true}, true
 }
 
 // pollCI reads a PR's state and checks once: merged, closed, pending, failed

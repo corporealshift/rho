@@ -22,7 +22,7 @@
   through. Tests: PRChecks decodes the head; Rerun's gh args; the fake serves
   heads and empty logs.
 
-- [ ] 4. Keep never-started checks out of ci-fix
+- [x] 4. Keep never-started checks out of ci-fix
   `ci()` detects a starved set — every failed check infra-state with no log
   content (`starved`) — asks for reruns, waits, counts `InfraWaits`, and
   returns `CIStarved` with a clear reason at `maxInfraWaits`. Pending polls

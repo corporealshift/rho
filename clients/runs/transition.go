@@ -1,6 +1,9 @@
 package runs
 
-import "fmt"
+import (
+	"fmt"
+	"time"
+)
 
 // The caps on a run.
 const (
@@ -185,9 +188,11 @@ func Resume(r Run) Run {
 	default:
 		r = enter(r, r.FailedAt, true)
 	}
-	// The CI counters start again too: asking again is asking for another
-	// go at whatever stalled CI, starved runs included.
+	// The CI counters start again too, judgment included: asking again is
+	// asking for another go at whatever stalled CI, and a run that kept its
+	// last judgment would sit on the stale gate seeing the same checks.
 	r.CIFixes, r.InfraWaits, r.Stale = 0, 0, false
+	r.JudgedHead, r.JudgedFailed, r.InfraSeen, r.InfraAt = "", "", "", time.Time{}
 	r.FailedAt, r.Why = "", ""
 	return r
 }
