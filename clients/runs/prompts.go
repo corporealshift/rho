@@ -50,7 +50,7 @@ func WorkPrompt(r Run, transcript string) (prompt, goal string) {
 
 Work in this order:
 
-1. **Plan.** Write %[4]s: how the brief will be met and why that fits this codebase, the files to change, the order, the behaviors the tests must show, and the risks. Read the code it needs first, in proportion to the change. End it with a "%[5]s" section: one short paragraph for each behavior the brief leaves open that someone using the result could notice, saying what you chose, the alternative, and why. If the brief settles everything, say so in one line. The owner reads that section in the pull request. %[6]s Commit the plan.
+1. **Plan.** Write %[4]s: how the brief will be met and why that fits this codebase, the order, the behaviors the tests must show, and the risks. Read the code it needs first, in proportion to the change. End it with a "%[5]s" section: one short paragraph for each behavior the brief leaves open that someone using the result could notice, saying what you chose, the alternative, and why. If the brief settles everything, say so in one line. The owner reads that section in the pull request. %[6]s Commit the plan.
 
 2. **Tasks.** Write %[7]s as a checklist of the tasks that carry out the plan, each a coherent chunk of work that ends in a commit, with indented lines saying what it covers and the tests it writes:
 
