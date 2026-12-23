@@ -128,3 +128,65 @@ func TestAttachingLeavesAnIdleSession(t *testing.T) {
 	actions <- action{kind: actAttach, sessionID: second}
 	rec.waitFor(t, from, "the second session to connect", isConnected)
 }
+
+// Creating from the picker must reach the daemon: actNew creates a session in
+// the workspace it carries, and the loop switches to it and connects (issue
+// 205). The recorder is not a model, so this checks the daemon and the switch;
+// the model's reset is covered by the switchedMsg unit tests.
+func TestNewSessionReachesTheDaemon(t *testing.T) {
+	addr := startDaemon(t)
+	first := createSession(t, addr)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rec := newRecorder()
+	actions := make(chan action, 1)
+	done := make(chan struct{})
+	go func() {
+		connectLoop(ctx, rec, addr, "", first, actions)
+		close(done)
+	}()
+	defer func() { cancel(); <-done }()
+
+	rec.waitFor(t, 0, "the first session to connect", isConnected)
+
+	ws := t.TempDir()
+	from := rec.mark()
+	actions <- action{kind: actNew, workspace: ws}
+
+	var createdID string
+	rec.waitFor(t, from, "the loop to switch to a new session", func(m tea.Msg) bool {
+		if sw, ok := m.(switchedMsg); ok {
+			createdID = sw.sessionID
+			return true
+		}
+		return false
+	})
+	if createdID == "" {
+		t.Fatal("no new session id was reported")
+	}
+	// The old connection's connected message came before from, so this can
+	// only match the new session's.
+	rec.waitFor(t, from, "the new session to connect", isConnected)
+
+	lctx, lcancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer lcancel()
+	c, err := goclient.Dial(lctx, addr, "", "test", "0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	sessions, err := c.List(lctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range sessions {
+		if s.SessionID == createdID {
+			if s.Workspace != ws {
+				t.Errorf("workspace: got %q, want %q", s.Workspace, ws)
+			}
+			return
+		}
+	}
+	t.Fatalf("the new session %s is not in the daemon's list", createdID)
+}

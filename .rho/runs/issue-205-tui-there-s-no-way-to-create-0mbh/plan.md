@@ -34,27 +34,28 @@ schema or vector changes.
    `rho.session.create` with the action's workspace (falling back to the
    process working directory when the model never saw one — the same
    default `rho` uses at launch, and it keeps `Update` pure). On success it
-   sends a new `createdMsg{sessionID}` into the program and returns the id,
-   which is the existing "switch session" signal: `attach` ends,
-   `connectLoop` reconnects and replays the new session's events. On
+   returns the id, which is the existing "switch session" signal: `attach`
+   ends, `connectLoop` reconnects and replays the new session's events. On
    failure the existing `errMsg` path reports it.
 
-4. **`createdMsg` attaches the view.** `Update` resets the model to the new
-   session id (clearing the old transcript, cursor and options — `reset`
-   already does all of that in one operation) and notes
-   `new session <short id>`, matching the `attaching to …` / `restoring and
-   attaching to …` notes. `createdMsg` is sent before `perform` returns the
-   switch id, so the reset is processed before any event of the new session
-   can arrive.
+4. **`connectLoop` announces the switch, and the view attaches.** Once
+   `attach` returns, the old stream has ended, so `connectLoop` sends a new
+   `switchedMsg{sessionID}` into the program before reconnecting — no event
+   of the old session can land in the new transcript afterwards. `Update`
+   resets the model to the new session id (clearing the old transcript,
+   cursor and options — `reset` already does all of that in one operation)
+   and notes `now in session <short id>`. Attach and restore reset on the
+   keypress, so for them the message is a no-op when the id matches.
 
 ## Files to change, in order
 
 - `clients/go-tui/model.go` — `workspace` field; set from `SessionData`;
   cleared in `reset`.
 - `clients/go-tui/commands.go` — `actNew` kind; `workspace` on `action`.
-- `clients/go-tui/update.go` — `createdMsg` type and case; `n` in
+- `clients/go-tui/update.go` — `switchedMsg` type and case; `n` in
   `onPickerKey`.
-- `clients/go-tui/tui.go` — `actNew` case in `perform`.
+- `clients/go-tui/tui.go` — `actNew` case in `perform`; `switchedMsg` sent
+  from `connectLoop` once `attach` returns.
 - `clients/go-tui/view.go` — picker help line and empty-list message.
 - Tests: `clients/go-tui/drive_test.go` (picker unit tests),
   `clients/go-tui/tui_test.go` (real-daemon test next to
@@ -66,22 +67,26 @@ schema or vector changes.
   workspace and closes the picker.
 - `n` does nothing in the archive view.
 - The picker's help line advertises the new key.
-- `createdMsg` resets the model to the new session: id changed, old
-  transcript gone, cursor empty, picker closed, a note recorded.
+- `switchedMsg` resets the model to the new session: id changed, old
+  transcript gone, cursor and workspace empty, picker closed, a note
+  recorded.
+- `switchedMsg` for the session already on screen is a no-op, so attach and
+  restore (which reset on the keypress) keep their view.
 - Against a real daemon: an `actNew` action creates a session in the given
-  workspace (verifiable via `rho.session.list` from a second client), the
-  loop switches to it and reports connected again, and the model notes the
-  new session.
+  workspace (verifiable via `rho.session.list` from a second client), and the
+  loop switches to it and reports connected again.
 - The existing gate stays green: `gofmt -l .`, `go build ./...`,
   `go vet ./...`, `go test ./...`.
 
 ## Risks
 
-- **Race between the reset and straggler events from the old session.** The
-  same race already exists for `actAttach` (the model resets on the
-  keypress while the old connection may still deliver); `createdMsg` is no
-  worse, and the event cursor plus the reconnect's fresh subscription bound
-  it. Not expanding scope to fix the pre-existing case.
+- **Straggler events from the old session landing in the new transcript.**
+  Sending `switchedMsg` from `connectLoop` — after `attach` returns, so the
+  old stream has ended — is exactly what avoids this for a new session: no
+  event of the old session can arrive after the reset. The pre-existing
+  `actAttach` race (the model resets on the keypress while the old connection
+  may still deliver) is unchanged and out of scope; the event cursor and the
+  reconnect's fresh subscription bound it.
 - **Workspace unknown.** If the session event never arrived (defensive;
   every log has one), `perform` falls back to the process working directory
   rather than failing, matching what `rho` does when it launches the TUI.
@@ -114,5 +119,6 @@ schema or vector changes.
   no labels. Making it a child of the current session would nest it under a
   run's home or a goal, which is the runner's business, not the user's.
 - **The empty-picker message** changes from "start one with `rho run`" to
-  pointing at `n`, since the screen can now do it; the help line gains
-  `n new` in both picker views.
+  pointing at `n`, since the screen can now do it; the sessions view's help
+  line gains `n new`. The archive view's help line stays as it was: `n` is
+  off there, and advertising a key that does nothing would mislead.

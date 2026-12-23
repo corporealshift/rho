@@ -45,6 +45,9 @@ type (
 		sessions []goclient.SessionSummary
 		archived bool
 	}
+	// switchedMsg tells the view the connection has moved to a new session,
+	// sent once the old session's stream has ended.
+	switchedMsg struct{ sessionID string }
 	// errMsg is something the user should see that did not come from the log.
 	errMsg struct{ text string }
 	// noteMsg is the same, for something that went right. It is separate from
@@ -137,6 +140,17 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.pickingArchived = msg.archived
 		m = m.refold("")
 		m.picking = true
+		return m, nil
+
+	case switchedMsg:
+		// Attach and restore reset on the keypress; a new session's id is
+		// only known now.
+		if msg.sessionID == m.sessionID {
+			return m, nil
+		}
+		m.reset(msg.sessionID)
+		m.picking = false
+		m.note("now in session " + shortID(msg.sessionID))
 		return m, nil
 
 	case errMsg:
@@ -292,7 +306,7 @@ func (m model) onPickerKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "n":
 		// A new session is made from the sessions in use, never from the
 		// archive (issue 205). The picker closes at once: creation is one
-		// fast RPC, and createdMsg attaches the view to the result.
+		// fast RPC, and switchedMsg attaches the view to the result.
 		if m.pickingArchived {
 			return m, nil
 		}

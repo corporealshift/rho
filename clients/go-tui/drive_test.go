@@ -380,6 +380,56 @@ func TestPickerNewSessionIsOffInTheArchive(t *testing.T) {
 	}
 }
 
+// A new session's id is only known once the daemon has made it, so the reset
+// happens when switchedMsg arrives, not on the keypress.
+func TestSwitchedMsgAttachesTheNewSession(t *testing.T) {
+	actions := make(chan action, 2)
+	m := withWorkspace(t, sized(t, actions), "/home/k/code/rho")
+	m, _ = send(m, eventMsg{ev: event("e1", protocol.EventMessage,
+		protocol.MessageData{Role: "user", Content: "old session text"})})
+	m, _ = send(m, sessionsMsg{sessions: []goclient.SessionSummary{
+		{SessionID: "01ARZ3NDEKTSV4RRFFQ69G5FAV", State: "idle", Workspace: "/home/k/code/rho"},
+	}})
+	if !m.picking {
+		t.Fatal("the picker should be open")
+	}
+
+	m, _ = send(m, switchedMsg{sessionID: "01CRZ3NDEKTSV4RRFFQ69G5FAV"})
+	if m.sessionID != "01CRZ3NDEKTSV4RRFFQ69G5FAV" {
+		t.Errorf("sessionID: got %q", m.sessionID)
+	}
+	if m.lastEventID != "" {
+		t.Errorf("the cursor should be reset, got %q", m.lastEventID)
+	}
+	if m.workspace != "" {
+		t.Errorf("the workspace should be reset, got %q", m.workspace)
+	}
+	if m.picking {
+		t.Error("the picker should close")
+	}
+	body := stripANSI(m.body())
+	if strings.Contains(body, "old session text") {
+		t.Error("the old transcript must be gone")
+	}
+	if !strings.Contains(body, "now in session") {
+		t.Errorf("the new session should be noted:\n%s", body)
+	}
+}
+
+// Attach and restore reset on the keypress, so a switchedMsg for the session
+// already on screen must not clear it.
+func TestSwitchedMsgToTheCurrentSessionKeepsTheView(t *testing.T) {
+	actions := make(chan action, 1)
+	m := sized(t, actions)
+	m, _ = send(m, eventMsg{ev: event("e1", protocol.EventMessage,
+		protocol.MessageData{Role: "user", Content: "keep me"})})
+
+	m, _ = send(m, switchedMsg{sessionID: m.sessionID})
+	if !strings.Contains(stripANSI(m.body()), "keep me") {
+		t.Error("switching to the current session must not clear the view")
+	}
+}
+
 func TestPickerHelpAdvertisesTheNewKey(t *testing.T) {
 	m := sized(t, nil)
 	m, _ = send(m, sessionsMsg{sessions: []goclient.SessionSummary{

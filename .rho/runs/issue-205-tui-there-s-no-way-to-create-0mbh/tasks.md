@@ -9,11 +9,14 @@
   `TestPickerNewSessionIsOffInTheArchive` (n does nothing there),
   `TestPickerHelpAdvertisesTheNewKey` (help line lists it).
 
-- [ ] Creating from the picker reaches the daemon and attaches to the result
-  Adds `createdMsg` and its `Update` case (reset to the new session, note
-  it), and the `actNew` case in `perform` (rho.session.create in the action's
-  workspace, fallback to the working directory, send createdMsg, return the id
-  to switch). Tests: `TestCreatedMsgAttachesTheNewSession` (model resets to
-  the new id, old transcript gone, picker closed, note recorded),
+- [x] Creating from the picker reaches the daemon and attaches to the result
+  The `actNew` case in `perform` (rho.session.create in the action's
+  workspace, fallback to the working directory, return the id to switch), and
+  `connectLoop` sends `switchedMsg` once `attach` returns; its `Update` case
+  resets the model to the new session and notes it. Tests:
+  `TestSwitchedMsgAttachesTheNewSession` (model resets to the new id, old
+  transcript gone, picker closed, note recorded),
+  `TestSwitchedMsgToTheCurrentSessionKeepsTheView` (a switchedMsg for the
+  current session is a no-op),
   `TestNewSessionReachesTheDaemon` (real daemon: actNew creates a session in
-  the workspace, the loop switches to it and connects, a note names it).
+  the workspace, the loop switches to it and connects).
