@@ -985,7 +985,7 @@ const noChecksWait = 10 * time.Minute
 
 // ci polls the PR's checks once.
 func (rn *Runner) ci(ctx context.Context, r *Run) Outcome {
-	result, failed, err := rn.pollCI(ctx, r.Worktree, r.PR, r.CISince)
+	result, _, failed, err := rn.pollCI(ctx, r.Worktree, r.PR, r.CISince)
 	switch {
 	case err != nil:
 		return Outcome{Why: err.Error()}
@@ -1002,32 +1002,33 @@ func (rn *Runner) ci(ctx context.Context, r *Run) Outcome {
 }
 
 // pollCI reads a PR's state and checks once: merged, closed, pending, failed
-// with the checks that failed, or passed. A PR with no checks is pending
-// until noChecksWait after since, and then passed: the repository has no CI.
-func (rn *Runner) pollCI(ctx context.Context, dir string, n int, since time.Time) (string, []Check, error) {
-	state, checks, err := rn.GH.PRChecks(ctx, dir, n)
+// with the checks that failed, or passed. It also returns the PR's head sha,
+// the commit its checks belong to. A PR with no checks is pending until
+// noChecksWait after since, and then passed: the repository has no CI.
+func (rn *Runner) pollCI(ctx context.Context, dir string, n int, since time.Time) (string, string, []Check, error) {
+	state, head, checks, err := rn.GH.PRChecks(ctx, dir, n)
 	if err != nil {
-		return "", nil, err
+		return "", "", nil, err
 	}
 	switch strings.ToUpper(state) {
 	case "MERGED":
-		return CIMerged, nil, nil
+		return CIMerged, head, nil, nil
 	case "CLOSED":
-		return CIClosed, nil, nil
+		return CIClosed, head, nil, nil
 	}
 	switch Classify(checks) {
 	case CIPending:
-		return CIPending, nil, nil
+		return CIPending, head, nil, nil
 	case CINone:
 		if rn.Now().Sub(since) < noChecksWait {
-			return CIPending, nil, nil
+			return CIPending, head, nil, nil
 		}
 		rn.logf("PR %d: no checks reported in %s; taken as passed", n, noChecksWait)
-		return CIPass, nil, nil
+		return CIPass, head, nil, nil
 	case CIFail:
-		return CIFail, Failed(checks), nil
+		return CIFail, head, Failed(checks), nil
 	}
-	return CIPass, nil, nil
+	return CIPass, head, nil, nil
 }
 
 // failures is each failed check, with the end of its Actions log when it has

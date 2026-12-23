@@ -271,7 +271,7 @@ func (rn *Runner) performGoal(ctx context.Context, d Daemon, g *Goal) (GoalOutco
 		g.PR, g.PRURL, g.CISince = n, url, rn.Now()
 		return GoalOutcome{OK: true}, nil
 	case GoalCI:
-		result, failed, err := rn.pollCI(ctx, g.Worktree, g.PR, g.CISince)
+		result, _, failed, err := rn.pollCI(ctx, g.Worktree, g.PR, g.CISince)
 		switch {
 		case err != nil:
 			return GoalOutcome{Why: err.Error()}, nil

@@ -103,10 +103,14 @@ type GH interface {
 	// MergePR squash-merges a PR. Only a goal's runs are merged, and only
 	// into the goal's branch.
 	MergePR(ctx context.Context, dir string, n int) error
-	// PRChecks is the PR's state (OPEN, MERGED or CLOSED) and its checks.
-	PRChecks(ctx context.Context, dir string, n int) (state string, checks []Check, err error)
+	// PRChecks is the PR's state (OPEN, MERGED or CLOSED), the head sha its
+	// checks belong to, and its checks.
+	PRChecks(ctx context.Context, dir string, n int) (state string, head string, checks []Check, err error)
 	// FailedLog is the end of a failed Actions run's log.
 	FailedLog(ctx context.Context, dir, runID string) (string, error)
+	// Rerun reruns the failed jobs of an Actions run, for a check whose job
+	// never got one.
+	Rerun(ctx context.Context, dir, runID string) error
 	// CommentIssue posts on an issue.
 	CommentIssue(ctx context.Context, dir string, n int, body string) error
 }

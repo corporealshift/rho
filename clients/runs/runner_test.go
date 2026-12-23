@@ -428,6 +428,7 @@ func (c *fakeClaude) Ask(_ context.Context, _, prompt string) (string, error) {
 
 type poll struct {
 	state  string
+	head   string
 	checks []Check
 	err    error
 }
@@ -438,6 +439,12 @@ type fakeGH struct {
 	// whose one check passed.
 	polls []poll
 	logs  []string
+	// logTexts overrides FailedLog's answer for a run id, so a test can serve
+	// an empty log for a check whose job never started; an id absent here gets
+	// the default non-empty log.
+	logTexts map[string]string
+	// reruns are each run id Rerun was asked for.
+	reruns []string
 	// issueComments are "#n: body".
 	issueComments []string
 	// existing is a PR already open for the run's branch, by number; zero
@@ -478,18 +485,26 @@ func (g *fakeGH) CommentIssue(_ context.Context, _ string, n int, body string) e
 	return nil
 }
 
-func (g *fakeGH) PRChecks(context.Context, string, int) (string, []Check, error) {
+func (g *fakeGH) PRChecks(context.Context, string, int) (string, string, []Check, error) {
 	if len(g.polls) == 0 {
-		return "OPEN", []Check{{Name: "build", State: "SUCCESS"}}, nil
+		return "OPEN", "", []Check{{Name: "build", State: "SUCCESS"}}, nil
 	}
 	p := g.polls[0]
 	g.polls = g.polls[1:]
-	return p.state, p.checks, p.err
+	return p.state, p.head, p.checks, p.err
 }
 
 func (g *fakeGH) FailedLog(_ context.Context, _, id string) (string, error) {
 	g.logs = append(g.logs, id)
+	if text, ok := g.logTexts[id]; ok {
+		return text, nil
+	}
 	return "log of run " + id + ": gofmt -l found stats.go", nil
+}
+
+func (g *fakeGH) Rerun(_ context.Context, _, id string) error {
+	g.reruns = append(g.reruns, id)
+	return nil
 }
 
 var (
@@ -1187,6 +1202,29 @@ func TestARunWaitingOnCIHoldsNoSlot(t *testing.T) {
 	r := g.opened("H1")
 	if r.Step != StepCI || r.Session == "" || g.rn.Busy() != 0 {
 		t.Errorf("run = %+v, busy %d", r, g.rn.Busy())
+	}
+}
+
+// The fake serves a head per poll, an empty log on demand and records
+// reruns, so the starved-check and stale-check tests can drive the runner's
+// CI logic against checks whose job never started.
+func TestFakeGHServesHeadEmptyLogsAndReruns(t *testing.T) {
+	g := &fakeGH{
+		polls: []poll{{
+			state: "OPEN", head: "abc123",
+			checks: []Check{{Name: "gate (macos)", State: "CANCELLED", Link: "https://github.com/kyle/x/actions/runs/99/job/1"}},
+		}},
+		logTexts: map[string]string{"99": ""},
+	}
+	state, head, checks, err := g.PRChecks(context.Background(), "C:/w", 7)
+	if err != nil || state != "OPEN" || head != "abc123" || len(checks) != 1 {
+		t.Fatalf("PRChecks = %q, head %q, %+v, %v", state, head, checks, err)
+	}
+	if log, err := g.FailedLog(context.Background(), "C:/w", "99"); err != nil || log != "" {
+		t.Errorf("empty log = %q, %v", log, err)
+	}
+	if err := g.Rerun(context.Background(), "C:/w", "99"); err != nil || !slices.Equal(g.reruns, []string{"99"}) {
+		t.Errorf("rerun recorded %q, %v", g.reruns, err)
 	}
 }
 

@@ -15,7 +15,7 @@
   Tests: transition row for starved at ci (failed, reason kept, no ci-fix);
   resume from a ci failure clears the counters; existing transition rows pass.
 
-- [ ] 3. Read the head with the checks, and rerun what never started
+- [x] 3. Read the head with the checks, and rerun what never started
   `GH.PRChecks` also returns the PR's head sha (`headRefOid`, same call);
   new `GH.Rerun` (`gh run rerun <id> --failed`); `fakeGH` records reruns,
   serves a head per poll and empty logs on demand; `pollCI` threads the head

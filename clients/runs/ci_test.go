@@ -107,12 +107,12 @@ func TestFingerprint(t *testing.T) {
 }
 
 func TestPRChecksDecodesBothKinds(t *testing.T) {
-	out := `{"state":"OPEN","statusCheckRollup":[
+	out := `{"state":"OPEN","headRefOid":"abc123","statusCheckRollup":[
 		{"__typename":"CheckRun","name":"gate (ubuntu)","status":"COMPLETED","conclusion":"FAILURE","detailsUrl":"https://github.com/k/x/actions/runs/9/job/1"},
 		{"__typename":"CheckRun","name":"gate (windows)","status":"IN_PROGRESS","conclusion":"","detailsUrl":"u2"},
 		{"__typename":"StatusContext","context":"ci/legacy","state":"SUCCESS","targetUrl":"u3"}]}`
 	run, calls := recorder(out)
-	state, checks, err := GHCLI{run}.PRChecks(context.Background(), "C:/w", 7)
+	state, head, checks, err := GHCLI{run}.PRChecks(context.Background(), "C:/w", 7)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -121,10 +121,10 @@ func TestPRChecksDecodesBothKinds(t *testing.T) {
 		{Name: "gate (windows)", State: "IN_PROGRESS", Link: "u2"},
 		{Name: "ci/legacy", State: "SUCCESS", Link: "u3"},
 	}
-	if state != "OPEN" || !reflect.DeepEqual(checks, want) {
-		t.Errorf("PRChecks = %q, %+v", state, checks)
+	if state != "OPEN" || head != "abc123" || !reflect.DeepEqual(checks, want) {
+		t.Errorf("PRChecks = %q, head %q, %+v", state, head, checks)
 	}
-	if got := (*calls)[0]; !reflect.DeepEqual(got.args, []string{"gh", "pr", "view", "7", "--json", "state,statusCheckRollup"}) || got.dir != "C:/w" {
+	if got := (*calls)[0]; !reflect.DeepEqual(got.args, []string{"gh", "pr", "view", "7", "--json", "state,headRefOid,statusCheckRollup"}) || got.dir != "C:/w" {
 		t.Errorf("call = %+v", got)
 	}
 }
@@ -137,6 +137,17 @@ func TestFailedLog(t *testing.T) {
 	}
 	if got := (*calls)[0].args; !reflect.DeepEqual(got, []string{"gh", "run", "view", "42", "--log-failed"}) {
 		t.Errorf("args = %q", got)
+	}
+}
+
+// A check whose job never got a runner is rerun by id, failed jobs only.
+func TestRerun(t *testing.T) {
+	run, calls := recorder("")
+	if err := (GHCLI{run}).Rerun(context.Background(), "C:/w", "42"); err != nil {
+		t.Fatal(err)
+	}
+	if got := (*calls)[0]; !reflect.DeepEqual(got.args, []string{"gh", "run", "rerun", "42", "--failed"}) || got.dir != "C:/w" {
+		t.Errorf("call = %+v", got)
 	}
 }
 
