@@ -6,6 +6,7 @@ package tui
 import (
 	"context"
 	"fmt"
+	"os"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -91,6 +92,9 @@ func connectLoop(ctx context.Context, p sender, addr, token, sessionID string, a
 		if next != "" && next != sessionID {
 			sessionID, cursor = next, ""
 			wait.connected()
+			// Sent once the old stream has ended, so none of its events can
+			// land in the new session's transcript.
+			p.Send(switchedMsg{sessionID: next})
 			continue
 		}
 		if ctx.Err() != nil {
@@ -338,6 +342,21 @@ func perform(ctx context.Context, c *goclient.Client, p sender, a action) string
 		if _, err = c.Call(ctx, "rho.session.set_option",
 			map[string]any{"session_id": a.sessionID, "key": "effort", "value": level}); err == nil {
 			p.Send(noteMsg{text: effortWords(level)})
+		}
+	case actNew:
+		ws := a.workspace
+		if ws == "" {
+			// The same default rho uses at launch.
+			ws, err = os.Getwd()
+		}
+		var out struct {
+			SessionID string `json:"session_id"`
+		}
+		if err == nil {
+			err = c.CallInto(ctx, "rho.session.create", map[string]any{"workspace": ws}, &out)
+		}
+		if err == nil {
+			return out.SessionID
 		}
 	case actAttach:
 		return a.sessionID
