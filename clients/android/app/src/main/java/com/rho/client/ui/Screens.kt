@@ -467,7 +467,10 @@ fun TranscriptScreen(
                         ContextBadge(view.contextUsed, view.options.context) { choosingContext = true }
                         SessionMenu(
                             // A step of a run is the runner's, not a thing to hand over.
-                            sessionMenuItems(onStatus != null, view.options.effort, view.options.parent.isBlank(), compacting),
+                            sessionMenuItems(
+                                onStatus != null, view.options.effort, view.options.parent.isBlank(), compacting,
+                                goalBlocked = goalBlocked(view.options.labels),
+                            ),
                         ) { item ->
                             when (item) {
                                 MenuItem.Status -> onStatus?.invoke()
@@ -564,11 +567,18 @@ data class MenuEntry(val item: MenuItem, val label: String, val enabled: Boolean
  * rule and states it plainly when it refuses; a second copy on the phone would
  * be one more thing to keep in step, and a disabled control explains nothing.
  */
-fun sessionMenuItems(hasStatus: Boolean, effort: String, canRun: Boolean, compacting: Boolean): List<MenuEntry> =
+fun sessionMenuItems(
+    hasStatus: Boolean,
+    effort: String,
+    canRun: Boolean,
+    compacting: Boolean,
+    goalBlocked: Boolean = false,
+): List<MenuEntry> =
     buildList {
         if (hasStatus) add(MenuEntry(MenuItem.Status, "Status"))
         add(MenuEntry(MenuItem.Effort, effortChipText(effort).replaceFirstChar { it.uppercase() }))
-        if (canRun) add(MenuEntry(MenuItem.Run, "Run"))
+        // A blocked goal's home is resumed by the same dialog, and says so.
+        if (canRun) add(MenuEntry(MenuItem.Run, if (goalBlocked) "Resume goal" else "Run"))
         add(MenuEntry(MenuItem.Compact, if (compacting) "Compacting…" else "Compact", enabled = !compacting))
         add(MenuEntry(MenuItem.Stats, "Stats"))
     }

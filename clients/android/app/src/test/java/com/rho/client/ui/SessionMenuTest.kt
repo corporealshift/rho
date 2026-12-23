@@ -30,4 +30,12 @@ class SessionMenuTest {
         assertEquals("Compacting…", compact.label)
         assertFalse(compact.enabled)
     }
+
+    // Issue 206: a blocked goal's home says what its Run item does.
+    @Test
+    fun `a blocked goal's menu offers Resume goal`() {
+        val items = sessionMenuItems(hasStatus = true, effort = "low", canRun = true, compacting = false, goalBlocked = true)
+        assertEquals(listOf("Status", "Effort low", "Resume goal", "Compact", "Stats"), items.map { it.label })
+        assertEquals(MenuItem.Run, items.single { it.label == "Resume goal" }.item)
+    }
 }
