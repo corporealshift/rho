@@ -197,7 +197,7 @@ private fun Screens(vm: RhoViewModel, systemDark: Boolean, opening: String?, onO
         onDispose { owner.lifecycle.removeObserver(observer) }
     }
 
-    val unsentAnswers by vm.unsentPermissionAnswers.collectAsState()
+    val unsentAnswers by vm.unsentPromptAnswers.collectAsState()
     permission?.let { req ->
         PermissionSheet(
             request = req,

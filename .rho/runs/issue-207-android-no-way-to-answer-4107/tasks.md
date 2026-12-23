@@ -10,7 +10,7 @@
   No caller changes beyond the rename yet — RhoViewModel builds
   `permissionReply(approve)` at record time.
 
-- [ ] Route question answers through the store in RhoViewModel
+- [x] Route question answers through the store in RhoViewModel
   One `promptAnswers` store; `unsentPermissionAnswers` renamed
   `unsentPromptAnswers`. `answerQuestion` records the reply first, nudges the
   loop and keeps the popup when there is no client, and otherwise runs

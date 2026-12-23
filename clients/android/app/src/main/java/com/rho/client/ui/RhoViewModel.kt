@@ -292,7 +292,17 @@ class RhoViewModel(app: Application) : AndroidViewModel(app) {
                             .onSuccess { promptAnswers.sent(given.requestId) }
                     }
                 }
-                is Incoming.Ask -> _asks.value = withQuestion(_asks.value, msg.value)
+                is Incoming.Ask -> {
+                    // Asked again after an answer that never arrived: give the
+                    // same answer instead of asking the person twice.
+                    val given = promptAnswers.answerFor(msg.value.requestId, msg.value.id)
+                    if (given == null) {
+                        _asks.value = withQuestion(_asks.value, msg.value)
+                    } else {
+                        runCatching { c.respond(given.rpcId, given.reply) }
+                            .onSuccess { promptAnswers.sent(given.requestId) }
+                    }
+                }
                 else -> Unit
             }
         }
@@ -305,7 +315,7 @@ class RhoViewModel(app: Application) : AndroidViewModel(app) {
     private val promptAnswers = PromptAnswers()
 
     /** Prompts answered here that no connection has taken yet. */
-    val unsentPermissionAnswers: StateFlow<Set<String>> = promptAnswers.unsent
+    val unsentPromptAnswers: StateFlow<Set<String>> = promptAnswers.unsent
 
     /**
      * Answers the prompt on screen. With no connection the answer is kept and
@@ -329,6 +339,7 @@ class RhoViewModel(app: Application) : AndroidViewModel(app) {
             runCatching { c.respond(a.rpcId, a.reply) }.onSuccess {
                 promptAnswers.sent(a.requestId)
                 if (_pendingPermission.value?.requestId == a.requestId) _pendingPermission.value = null
+                _asks.value = _asks.value.filterNot { it.requestId == a.requestId }
             }
         }
     }
@@ -344,17 +355,22 @@ class RhoViewModel(app: Application) : AndroidViewModel(app) {
         .map { it.firstOrNull() }
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
-    /** Answers the question on screen. A blank answer is not one, and is ignored. */
+    /**
+     * Answers the question on screen. The answer is kept until the daemon has
+     * it: with no connection the popup stays up saying it is waiting, and the
+     * answer goes on the next one (issue 207). A blank answer is not one, and
+     * is ignored.
+     */
     fun answerQuestion(answer: String) {
         val req = _asks.value.firstOrNull() ?: return
         if (!canSend(answer)) return
-        val c = client ?: return
-        viewModelScope.launch {
-            runCatching {
-                c.respond(req.id, askReply(answer))
-            }
-            _asks.value = _asks.value.filterNot { it.requestId == req.requestId }
+        promptAnswers.record(req.requestId, req.id, askReply(answer))
+        val c = client
+        if (c == null) {
+            loop.nudge()
+            return
         }
+        viewModelScope.launch { sendAnswers(c) }
     }
 
     /**
