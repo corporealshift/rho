@@ -207,7 +207,7 @@ class RhoViewModel(app: Application) : AndroidViewModel(app) {
             client = c
             onConnected()
             // An answer given while offline goes before anything else.
-            sendAnswers(c)
+            prompts.sendAnswers(c)
             runConnected(c)
         } finally {
             // A newer connection's catch-up is its own to end.
@@ -282,80 +282,45 @@ class RhoViewModel(app: Application) : AndroidViewModel(app) {
                     }
                 }
                 is Incoming.Permission -> {
-                    // Asked again after an answer that never arrived: give the
-                    // same answer instead of asking the person twice.
-                    val given = permissionAnswers.answerFor(msg.value.requestId, msg.value.id)
-                    if (given == null) {
-                        _pendingPermission.value = msg.value
-                    } else {
-                        runCatching { c.respond(given.rpcId, permissionReply(given.approve)) }
-                            .onSuccess { permissionAnswers.sent(given.requestId) }
-                    }
+                    prompts.onPermission(c, msg.value)
                 }
-                is Incoming.Ask -> _asks.value = withQuestion(_asks.value, msg.value)
+                is Incoming.Ask -> {
+                    prompts.onAsk(c, msg.value)
+                }
                 else -> Unit
             }
         }
     }
 
-    private val _pendingPermission = MutableStateFlow<com.rho.client.net.PermissionRequest?>(null)
-    val pendingPermission: StateFlow<com.rho.client.net.PermissionRequest?> =
-        _pendingPermission.asStateFlow()
+    private val prompts = PromptCoordinator(
+        scope = viewModelScope,
+        connection = { client },
+        onOffline = { loop.nudge() },
+    )
 
-    private val permissionAnswers = PermissionAnswers()
+    val pendingPermission: StateFlow<com.rho.client.net.PermissionRequest?> =
+        prompts.pendingPermission
 
     /** Prompts answered here that no connection has taken yet. */
-    val unsentPermissionAnswers: StateFlow<Set<String>> = permissionAnswers.unsent
+    val unsentPromptAnswers: StateFlow<Set<String>> = prompts.unsent
 
     /**
      * Answers the prompt on screen. With no connection the answer is kept and
      * goes on the next one, and the prompt stays up saying so until then:
      * dropping it silently is what made holding to approve look broken.
      */
-    fun answerPermission(approve: Boolean) {
-        val req = _pendingPermission.value ?: return
-        permissionAnswers.record(req.requestId, req.id, approve)
-        val c = client
-        if (c == null) {
-            loop.nudge()
-            return
-        }
-        viewModelScope.launch { sendAnswers(c) }
-    }
-
-    /** Hands every unsent answer to [c], closing each prompt it takes. */
-    private suspend fun sendAnswers(c: DaemonClient) {
-        for (a in permissionAnswers.pending()) {
-            runCatching { c.respond(a.rpcId, permissionReply(a.approve)) }.onSuccess {
-                permissionAnswers.sent(a.requestId)
-                if (_pendingPermission.value?.requestId == a.requestId) _pendingPermission.value = null
-            }
-        }
-    }
-
-    /**
-     * The questions agents are waiting on, oldest first. Each session asks one
-     * at a time, but several sessions can be waiting at once.
-     */
-    private val _asks = MutableStateFlow<List<com.rho.client.net.AskRequest>>(emptyList())
+    fun answerPermission(approve: Boolean) = prompts.answerPermission(approve)
 
     /** The question on screen: the oldest one waiting. */
-    val pendingAsk: StateFlow<com.rho.client.net.AskRequest?> = _asks
-        .map { it.firstOrNull() }
-        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+    val pendingAsk: StateFlow<com.rho.client.net.AskRequest?> = prompts.pendingAsk
 
-    /** Answers the question on screen. A blank answer is not one, and is ignored. */
-    fun answerQuestion(answer: String) {
-        val req = _asks.value.firstOrNull() ?: return
-        if (!canSend(answer)) return
-        val c = client ?: return
-        viewModelScope.launch {
-            runCatching {
-                c.respond(req.id, askReply(answer))
-            }
-            _asks.value = _asks.value.filterNot { it.requestId == req.requestId }
-        }
-    }
+    /**
+     * Answers the question on screen. The answer is kept until the daemon has
+     * it: with no connection the popup stays up saying it is waiting, and the
+     * answer goes on the next one (issue 207). A blank answer is not one, and
+     * is ignored.
+     */
+    fun answerQuestion(answer: String) = prompts.answerQuestion(answer)
 
     /**
      * Tasks tapped but not yet confirmed by a snapshot, so a tap shows at once

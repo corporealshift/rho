@@ -18,6 +18,8 @@ class FakeDaemon {
     val server = MockWebServer()
     val received = ConcurrentLinkedQueue<String>()
     @Volatile var socket: WebSocket? = null
+    /** Every socket this daemon has seen, so stop() can close them all. */
+    private val sockets = java.util.concurrent.CopyOnWriteArrayList<WebSocket>()
     val opened = CountDownLatch(1)
 
     /** Set to refuse the handshake, for the failure path. */
@@ -60,6 +62,7 @@ class FakeDaemon {
         val listener = object : WebSocketListener() {
             override fun onOpen(ws: WebSocket, response: Response) {
                 socket = ws
+                sockets.add(ws)
                 opened.countDown()
             }
 
@@ -68,11 +71,15 @@ class FakeDaemon {
                 val msg = com.rho.client.protocol.RhoJson
                     .decodeFromString(Rpc.serializer(), text)
                 val id = msg.id ?: return
-                if (msg.method == "rho.hello" && refuseHandshake) {
+                // A response to a prompt we pushed — id, result, no method.
+                // Answering a prompt is exactly this frame, and without this
+                // guard the null method below chokes the reader thread.
+                val method = msg.method ?: return
+                if (method == "rho.hello" && refuseHandshake) {
                     ws.send(errorFor(id, "protocol version mismatch"))
                     return
                 }
-                if (msg.method == "rho.session.send_prompt") {
+                if (method == "rho.session.send_prompt") {
                     val session = msg.params?.let {
                         runCatching {
                             it.jsonObject["session_id"]?.jsonPrimitive?.content
@@ -83,7 +90,7 @@ class FakeDaemon {
                         return
                     }
                 }
-                refuseMethod[msg.method]?.let { (code, text) ->
+                refuseMethod[method]?.let { (code, text) ->
                     ws.send(errorFor(id, text, code))
                     return
                 }
@@ -91,11 +98,11 @@ class FakeDaemon {
                     // Answer only when the test says so.
                     Thread {
                         it.await(10, TimeUnit.SECONDS)
-                        ws.send(resultFor(id, msg.method ?: ""))
+                        ws.send(resultFor(id, method))
                     }.start()
                     return
                 }
-                ws.send(resultFor(id, msg.method ?: ""))
+                ws.send(resultFor(id, method))
             }
         }
 
@@ -119,6 +126,8 @@ class FakeDaemon {
 
     fun stop() {
         socket?.close(1000, null)
+        for (ws in sockets) ws.close(1000, null)
+        sockets.clear()
         socket = null
         server.shutdown()
     }
