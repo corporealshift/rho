@@ -371,6 +371,13 @@ private fun StatusPage(
     val onSkip = if (connected && com.rho.client.ui.skipLabels(labels) != null) {
         { vm.skipCheck(home, labels) }
     } else null
+    // A blocked goal is resumed by asking for it again, with its text offered
+    // for editing; once asked the labels say goal:requested, which hides this.
+    val onResume: ((String) -> Unit)? = if (connected && com.rho.client.ui.goalBlocked(labels)) {
+        { text -> vm.startGoal(home, text, labels) }
+    } else null
+    val goalText = sessions.firstOrNull { it.row.id == home }?.options?.description.orEmpty()
+        .ifBlank { (parsed as? ParsedStatus.Goal)?.status?.text.orEmpty() }
     when (parsed) {
         is ParsedStatus.Run -> {
             val step = parsed.status.session
@@ -382,7 +389,10 @@ private fun StatusPage(
             } else null
             RunPage(title, parsed.status, tree, live, now, onBack, onChat, onOpen, onOpenGoal = onOpen, onSkip = onSkip)
         }
-        is ParsedStatus.Goal -> GoalPage(title, parsed.status, tree, onBack, onChat, onOpenRun = onOpen, onSkip = onSkip)
+        is ParsedStatus.Goal -> GoalPage(
+            title, parsed.status, tree, onBack, onChat, onOpenRun = onOpen, onSkip = onSkip,
+            onResume = onResume, goalText = goalText,
+        )
         is ParsedStatus.Unsupported -> UnsupportedStatus(title, parsed, onBack, onChat)
     }
 }
