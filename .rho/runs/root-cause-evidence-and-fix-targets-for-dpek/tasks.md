@@ -1,6 +1,6 @@
 # Tasks
 
-- [ ] 1. Name the new CI facts in ci.go
+- [x] 1. Name the new CI facts in ci.go
   `CIStarved` outcome, `infraStates` with `infraFailed(Check)`, and
   `fingerprint(checks)` (sorted `name|state|link`). `Classify` and `Failed`
   keep counting CANCELLED as a failure: the infra decision is the runner's,

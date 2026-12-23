@@ -56,6 +56,56 @@ func TestRunID(t *testing.T) {
 	}
 }
 
+func TestInfraFailed(t *testing.T) {
+	for _, c := range []Check{
+		{Name: "gate (macos-latest)", State: "CANCELLED"},
+		{Name: "gate", State: "cancelled"},
+		{Name: "gate", State: "STARTUP_FAILURE"},
+	} {
+		if !infraFailed(c) {
+			t.Errorf("infraFailed(%+v) = false", c)
+		}
+	}
+	for _, c := range []Check{
+		{Name: "gate", State: "FAILURE"},
+		{Name: "gate", State: "TIMED_OUT"},
+		{Name: "gate", State: "SUCCESS"},
+		{Name: "gate", State: "QUEUED"},
+		{Name: "gate", State: ""},
+	} {
+		if infraFailed(c) {
+			t.Errorf("infraFailed(%+v) = true", c)
+		}
+	}
+	// A cancelled check still counts as failed for Classify: the infra
+	// decision is the runner's, made with the logs in hand.
+	if got := Classify([]Check{{Name: "gate", State: "CANCELLED"}}); got != CIFail {
+		t.Errorf("Classify = %q, want %q", got, CIFail)
+	}
+}
+
+func TestFingerprint(t *testing.T) {
+	a := Check{Name: "lint", State: "FAILURE", Link: "https://github.com/kyle/x/actions/runs/42/job/1"}
+	b := Check{Name: "build", State: "FAILURE", Link: "https://github.com/kyle/x/actions/runs/43/job/2"}
+	// Order does not matter, and the state's case does not.
+	same := checkFingerprint([]Check{b, Check{Name: "lint", State: "failure", Link: a.Link}})
+	if checkFingerprint([]Check{a, b}) != same {
+		t.Errorf("fingerprint is not a set: %q vs %q", checkFingerprint([]Check{a, b}), same)
+	}
+	// A rerun or a new run changes the link, so the fingerprint changes.
+	rerun := Check{Name: a.Name, State: a.State, Link: "https://github.com/kyle/x/actions/runs/42/job/9"}
+	if checkFingerprint([]Check{a}) == checkFingerprint([]Check{rerun}) {
+		t.Errorf("a rerun has the same fingerprint as the run it reran")
+	}
+	// A check that changed state changes the fingerprint.
+	if checkFingerprint([]Check{a}) == checkFingerprint([]Check{{Name: a.Name, State: "SUCCESS", Link: a.Link}}) {
+		t.Errorf("a changed state has the same fingerprint")
+	}
+	if checkFingerprint(nil) != "" {
+		t.Errorf("checkFingerprint(nil) = %q", checkFingerprint(nil))
+	}
+}
+
 func TestPRChecksDecodesBothKinds(t *testing.T) {
 	out := `{"state":"OPEN","statusCheckRollup":[
 		{"__typename":"CheckRun","name":"gate (ubuntu)","status":"COMPLETED","conclusion":"FAILURE","detailsUrl":"https://github.com/k/x/actions/runs/9/job/1"},

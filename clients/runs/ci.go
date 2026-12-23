@@ -2,6 +2,7 @@ package runs
 
 import (
 	"regexp"
+	"sort"
 	"strings"
 )
 
@@ -13,6 +14,10 @@ const (
 	CINone    = "none"
 	CIMerged  = "merged"
 	CIClosed  = "closed"
+	// CIStarved is what a run's CI ends at when a check whose job never got
+	// a runner never starts, however often it was rerun: an infrastructure
+	// failure, not the code's, and not worth a ci-fix session.
+	CIStarved = "starved"
 )
 
 // Check is one of a PR's checks: a check run or a commit status.
@@ -69,6 +74,37 @@ func Failed(checks []Check) []Check {
 		}
 	}
 	return out
+}
+
+// infraStates are conclusions where the job may never have got a runner:
+// cancelled before it started, or failing to start at all. A check in one of
+// these with no log content is an infrastructure failure, not the code's,
+// and must not spend a ci-fix session (run 01MAGF48X…, PR #209).
+var infraStates = []string{"CANCELLED", "STARTUP_FAILURE"}
+
+// infraFailed reports whether a check's conclusion says its job may never
+// have started. Whether it did is the log's to say, not this.
+func infraFailed(c Check) bool {
+	state := strings.ToUpper(c.State)
+	for _, s := range infraStates {
+		if state == s {
+			return true
+		}
+	}
+	return false
+}
+
+// checkFingerprint identifies a set of failed checks: name, state and link of
+// each, sorted. Two polls with the same fingerprint saw the same checks —
+// a rerun or a new run changes one — so with the head sha unchanged they
+// are checks already judged, not new ones.
+func checkFingerprint(checks []Check) string {
+	parts := make([]string, 0, len(checks))
+	for _, c := range checks {
+		parts = append(parts, c.Name+"|"+strings.ToUpper(c.State)+"|"+c.Link)
+	}
+	sort.Strings(parts)
+	return strings.Join(parts, "\n")
 }
 
 var actionsRun = regexp.MustCompile(`/actions/runs/(\d+)`)
