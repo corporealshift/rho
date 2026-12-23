@@ -1399,6 +1399,65 @@ func TestAPassOnTheJudgedHeadIsNotGated(t *testing.T) {
 	}
 }
 
+// A fix session with nothing to fix commits nothing. The push still runs —
+// skipping it would bypass the rejected-push reset path — but it does not
+// claim a fix, and CI waits on the unchanged head instead of re-failing from
+// the checks already judged on it.
+func TestACiFixThatCommitsNothingDoesNotClaimAFix(t *testing.T) {
+	g := newRig(t)
+	g.gh.polls = []poll{pending}
+	r := g.opened("H1")
+	if r.Step != StepCI {
+		t.Fatalf("run = %+v\nlog:\n%s", r, g.log.String())
+	}
+	head, err := g.git.Head(context.Background(), r.Worktree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	failingOnHead := poll{state: "OPEN", head: head, checks: []Check{
+		{Name: "lint", State: "FAILURE", Link: "https://github.com/kyle/x/actions/runs/42/job/1"},
+		{Name: "build", State: "SUCCESS"}}}
+	g.gh.polls = []poll{failingOnHead, failingOnHead}
+	g.tick()
+	if r.Step != StepCIFix || r.CIFixes != 1 {
+		t.Fatalf("run = %+v\nlog:\n%s", r, g.log.String())
+	}
+	g.finish(nil) // the session commits nothing
+	g.now = g.now.Add(time.Minute)
+	g.tick()
+	if r.Step != StepCI || r.CIFixes != 1 {
+		t.Errorf("the unchanged head re-failed: run = %+v\nlog:\n%s", r, g.log.String())
+	}
+	log := g.log.String()
+	if strings.Contains(log, "pushed a fix") {
+		t.Errorf("a fix that committed nothing claimed to have pushed:\n%s", log)
+	}
+	if !strings.Contains(log, "made no new commits") {
+		t.Errorf("the no-op push was not logged honestly:\n%s", log)
+	}
+	if !r.CISince.Equal(g.now) {
+		t.Errorf("CISince = %v, want the push's %v", r.CISince, g.now)
+	}
+	// A changed check set judges again, and a fix that commits pushes and
+	// claims it.
+	g.gh.polls = []poll{{state: "OPEN", head: head, checks: []Check{
+		{Name: "lint", State: "FAILURE", Link: "https://github.com/kyle/x/actions/runs/43/job/1"},
+		{Name: "build", State: "SUCCESS"}}}}
+	g.finish(map[string]string{"stats.go": "x"})
+	g.tick()
+	if r.Step != StepCIFix || r.CIFixes != 2 {
+		t.Errorf("a new run link did not judge again: run = %+v\nlog:\n%s", r, g.log.String())
+	}
+	g.finish(map[string]string{"stats.go": "y"})
+	g.tick() // push, then the empty queue's check passes
+	if !strings.Contains(g.log.String(), "pushed a fix") {
+		t.Errorf("a fix that committed was not claimed:\n%s", g.log.String())
+	}
+	if r.Step != StepDone {
+		t.Errorf("run = %+v\nlog:\n%s", r, g.log.String())
+	}
+}
+
 func TestCIPendingThenPassing(t *testing.T) {
 	g := newRig(t)
 	g.gh.polls = []poll{pending, pending}

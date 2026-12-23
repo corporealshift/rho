@@ -40,7 +40,7 @@
   Tests: after a real failure, the same checks on the same head do not
   re-enter ci-fix; a changed fingerprint (new run link) judges again; a pass
   after a fail is not gated by the fail's fingerprint.
-- [ ] 6. Say "pushed a fix" only when commits went
+- [x] 6. Say "pushed a fix" only when commits went
   `perform(StepPush)` reads the worktree head, still pushes, and logs "the
   fix made no new commits" when that head equals `JudgedHead`, "pushed a fix"
   otherwise; `CISince` is reset after a successful push and in the

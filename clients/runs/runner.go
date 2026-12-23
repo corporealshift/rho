@@ -956,9 +956,22 @@ func (rn *Runner) perform(ctx context.Context, d Daemon, r *Run) (Outcome, error
 		rn.logf("run %s: merged %s into %s", r.Home, r.PRURL, r.Base)
 		return Outcome{OK: true}, nil
 	case StepPush:
-		err := rn.Git.Push(ctx, r.Worktree, r.Branch)
+		head, err := rn.Git.Head(ctx, r.Worktree)
+		if err != nil {
+			return Outcome{Why: err.Error()}, nil
+		}
+		err = rn.Git.Push(ctx, r.Worktree, r.Branch)
 		if err == nil {
-			rn.logf("run %s: pushed a fix to %s", r.Home, r.Branch)
+			// A new head deserves the same patience for its checks to
+			// register as the PR's first did; without this a head more than
+			// noChecksWait after the PR opened reads as a repository with no
+			// CI, and passes.
+			r.CISince = rn.Now()
+			if r.JudgedHead != "" && head == r.JudgedHead {
+				rn.logf("run %s: the fix made no new commits to %s", r.Home, r.Branch)
+			} else {
+				rn.logf("run %s: pushed a fix to %s", r.Home, r.Branch)
+			}
 			return Outcome{OK: true}, nil
 		}
 		if !rejected(err) {
@@ -973,6 +986,7 @@ func (rn *Runner) perform(ctx context.Context, d Daemon, r *Run) (Outcome, error
 		if err := rn.resetHard(ctx, r.Worktree, "origin/"+r.Branch); err != nil {
 			return Outcome{Why: err.Error()}, nil
 		}
+		r.CISince = rn.Now()
 		rn.logf("run %s: %s moved while it was being fixed; watching its new head", r.Home, r.Branch)
 		return Outcome{OK: true}, nil
 	}
