@@ -106,6 +106,11 @@ func Transition(r Run, o Outcome) Run {
 			return finish(r)
 		case CIClosed:
 			return fail(r, StepCI, "the PR was closed")
+		case CIStarved:
+			// A check whose job never got a runner, however often rerun:
+			// an infrastructure failure, blocked with its reason, never a
+			// ci-fix session.
+			return fail(r, StepCI, o.Why)
 		case CIFail:
 			if r.CIFixes >= MaxCIFixes {
 				return fail(r, StepCIFix, fmt.Sprintf("CI still fails after %d fixes", MaxCIFixes))
@@ -180,6 +185,9 @@ func Resume(r Run) Run {
 	default:
 		r = enter(r, r.FailedAt, true)
 	}
+	// The CI counters start again too: asking again is asking for another
+	// go at whatever stalled CI, starved runs included.
+	r.CIFixes, r.InfraWaits, r.Stale = 0, 0, false
 	r.FailedAt, r.Why = "", ""
 	return r
 }

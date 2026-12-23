@@ -8,7 +8,7 @@
   infraFailed matches both states case-insensitively and nothing else; the
   existing Classify rows still pass.
 
-- [ ] 2. Carry the judgment's head and checks, and the infra count, on the run
+- [x] 2. Carry the judgment's head and checks, and the infra count, on the run
   `Run` gains `JudgedHead`, `JudgedFailed`, `InfraWaits` and `Stale`;
   `Transition` fails a run at `ci` on `CIStarved` with the outcome's reason;
   `Resume` clears `InfraWaits` and `Stale` the way it clears `CIFixes`.
