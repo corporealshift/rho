@@ -48,6 +48,6 @@
   fix" and CI then waits instead of re-failing; a ci-fix that commits still
   pushes and logs the fix.
 
-- [ ] 7. Full gate
+- [x] 7. Full gate
   `go build ./... && go vet ./... && go test ./...` and `gofmt -l .` clean,
   the way CI runs them.
