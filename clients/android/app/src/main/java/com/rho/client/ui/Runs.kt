@@ -109,6 +109,9 @@ private fun labelStep(labels: List<String>, prefix: String, counter: String): St
         l.removePrefix(prefix).takeIf { l.startsWith(prefix) && !it.startsWith(counter) }
     }
 
+/** Whether a home's labels say its goal is blocked: the only state a resume takes up. */
+fun goalBlocked(labels: List<String>): Boolean = labelStep(labels, GOAL_PREFIX, "round:") == "blocked"
+
 /**
  * The button that skips Claude's check, and the question before it: a skip
  * cannot be taken back, and the pull request will say Claude did not review

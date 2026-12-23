@@ -3,7 +3,9 @@ package com.rho.client.ui
 import com.rho.client.data.SessionRow
 import com.rho.client.protocol.Options
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** The phone's half of goals (docs/specs/2026-10-06-goals-design.md), matching the terminal client's. */
@@ -24,6 +26,18 @@ class GoalsTest {
         assertEquals("goal: requested", goalStatus(listOf("goal:requested")))
         assertEquals("goal: runs, round 2", goalStatus(listOf("goal:runs", "goal:round:2")))
         assertNull("a round alone is no step", goalStatus(listOf("goal:round:2")))
+    }
+
+    // Issue 206: only a blocked goal is resumed, and the labels say so in any order.
+    @Test
+    fun `only a blocked goal is offered a resume`() {
+        assertTrue(goalBlocked(listOf("goal:blocked", "goal:round:3")))
+        assertTrue(goalBlocked(listOf("goal:round:3", "goal:blocked")))
+        assertFalse(goalBlocked(listOf("goal:runs")))
+        assertFalse(goalBlocked(listOf("goal:requested")))
+        assertFalse(goalBlocked(listOf("goal:done")))
+        assertFalse(goalBlocked(listOf("run:failed")))
+        assertFalse(goalBlocked(emptyList()))
     }
 
     @Test

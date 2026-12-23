@@ -96,9 +96,20 @@ fun GoalPage(
     onChat: () -> Unit,
     onOpenRun: (String) -> Unit,
     onSkip: (() -> Unit)? = null,
+    onResume: ((String) -> Unit)? = null,
+    goalText: String = status.text,
 ) {
     val c = RhoTheme.colors
     val uri = LocalUriHandler.current
+    var resuming by remember { mutableStateOf(false) }
+    if (resuming && onResume != null) {
+        RunDialog(
+            goalText = goalText,
+            onRun = {},
+            onGoal = { resuming = false; onResume(it) },
+            onDismiss = { resuming = false },
+        )
+    }
     Scaffold(containerColor = c.background, topBar = {
         TopAppBar(
             colors = TopAppBarDefaults.topAppBarColors(containerColor = c.background, titleContentColor = c.ink),
@@ -125,6 +136,11 @@ fun GoalPage(
                 if (onSkip != null) SkipCheck("the round's check", onSkip)
                 if (status.why.isNotBlank()) {
                     Text(status.why, style = MaterialTheme.typography.bodySmall, color = c.muted)
+                }
+                if (onResume != null) {
+                    TextButton(onClick = { resuming = true }) {
+                        Text("Resume goal", style = MaterialTheme.typography.labelMedium, color = c.accent)
+                    }
                 }
                 if (status.pr.url.isNotBlank()) {
                     Text(
