@@ -64,11 +64,16 @@ fun withQuestion(waiting: List<AskRequest>, next: AskRequest): List<AskRequest> 
  * It is not dismissible: the agent is blocked until this is answered, and a
  * dialog swiped away by accident would hang the turn until it timed out.
  * Choices answer with one tap; the text field is always there under them.
+ *
+ * [waiting] is an answer given but not yet delivered: the controls stand down
+ * and the sheet says so, because a popup that ignores every tap reads as
+ * broken (issue 207).
  */
 @Composable
 fun AskSheet(
     request: AskRequest,
     onAnswer: (String) -> Unit,
+    waiting: Boolean = false,
 ) {
     val c = RhoTheme.colors
     var typed by remember(request.requestId) { mutableStateOf("") }
@@ -91,13 +96,22 @@ fun AskSheet(
                 MarkdownText(request.question)
 
                 for (choice in request.choices) {
-                    ChoiceRow(choice, onPick = { onAnswer(choice) })
+                    ChoiceRow(choice, enabled = !waiting, onPick = { onAnswer(choice) })
+                }
+
+                if (waiting) {
+                    Text(
+                        WAITING_NOTE,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = c.muted,
+                    )
                 }
 
                 if (offersFreeText(request)) {
                     OutlinedTextField(
                         value = typed,
                         onValueChange = { typed = it },
+                        enabled = !waiting,
                         placeholder = {
                             Text(if (request.choices.isEmpty()) "Answer" else "Or say something else")
                         },
@@ -111,7 +125,7 @@ fun AskSheet(
         confirmButton = {
             Button(
                 onClick = { onAnswer(typed.trim()) },
-                enabled = canSend(typed),
+                enabled = canSend(typed) && !waiting,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = c.accent,
                     contentColor = c.onAccent,
@@ -123,18 +137,18 @@ fun AskSheet(
 
 /** One offered answer. The whole row is the target, because a phone is thumbs. */
 @Composable
-private fun ChoiceRow(choice: String, onPick: () -> Unit) {
+private fun ChoiceRow(choice: String, enabled: Boolean, onPick: () -> Unit) {
     val c = RhoTheme.colors
     Text(
         choice,
         style = MaterialTheme.typography.bodyMedium,
         fontWeight = FontWeight.Medium,
-        color = c.ink,
+        color = if (enabled) c.ink else c.muted,
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
             .background(c.code)
-            .clickable(onClick = onPick)
+            .clickable(enabled = enabled, onClick = onPick)
             .padding(horizontal = 14.dp, vertical = 12.dp),
     )
 }

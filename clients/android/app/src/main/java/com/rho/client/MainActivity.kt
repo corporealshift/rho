@@ -207,7 +207,11 @@ private fun Screens(vm: RhoViewModel, systemDark: Boolean, opening: String?, onO
     }
 
     ask?.let { req ->
-        AskSheet(request = req, onAnswer = { vm.answerQuestion(it) })
+        AskSheet(
+            request = req,
+            waiting = req.requestId in unsentAnswers,
+            onAnswer = { vm.answerQuestion(it) },
+        )
     }
 
     when (val s = screen) {

@@ -21,7 +21,7 @@
   and by the wiring staying behavior-identical for permissions (existing
   suite green).
 
-- [ ] Show a question's answer waiting, and test the sheet
+- [x] Show a question's answer waiting, and test the sheet
   `AskSheet` takes `waiting`: choices and Send disabled, `WAITING_NOTE`
   shown. `MainActivity` passes `waiting = req.requestId in
   unsentPromptAnswers`. New `AskSheetTest.kt` (Robolectric, modelled on
