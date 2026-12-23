@@ -1,6 +1,6 @@
 # Tasks — issue 207
 
-- [ ] Generalize the answer store to PromptAnswers
+- [x] Generalize the answer store to PromptAnswers
   Rename `ui/PermissionAnswers.kt` to `PromptAnswers.kt`; the stored answer
   carries `reply: JsonElement` instead of `approve: Boolean`, so permission
   and question answers share one store. Update `PermissionAnswersTest.kt` →

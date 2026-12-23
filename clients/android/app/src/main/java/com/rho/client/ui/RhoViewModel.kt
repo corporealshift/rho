@@ -284,12 +284,12 @@ class RhoViewModel(app: Application) : AndroidViewModel(app) {
                 is Incoming.Permission -> {
                     // Asked again after an answer that never arrived: give the
                     // same answer instead of asking the person twice.
-                    val given = permissionAnswers.answerFor(msg.value.requestId, msg.value.id)
+                    val given = promptAnswers.answerFor(msg.value.requestId, msg.value.id)
                     if (given == null) {
                         _pendingPermission.value = msg.value
                     } else {
-                        runCatching { c.respond(given.rpcId, permissionReply(given.approve)) }
-                            .onSuccess { permissionAnswers.sent(given.requestId) }
+                        runCatching { c.respond(given.rpcId, given.reply) }
+                            .onSuccess { promptAnswers.sent(given.requestId) }
                     }
                 }
                 is Incoming.Ask -> _asks.value = withQuestion(_asks.value, msg.value)
@@ -302,10 +302,10 @@ class RhoViewModel(app: Application) : AndroidViewModel(app) {
     val pendingPermission: StateFlow<com.rho.client.net.PermissionRequest?> =
         _pendingPermission.asStateFlow()
 
-    private val permissionAnswers = PermissionAnswers()
+    private val promptAnswers = PromptAnswers()
 
     /** Prompts answered here that no connection has taken yet. */
-    val unsentPermissionAnswers: StateFlow<Set<String>> = permissionAnswers.unsent
+    val unsentPermissionAnswers: StateFlow<Set<String>> = promptAnswers.unsent
 
     /**
      * Answers the prompt on screen. With no connection the answer is kept and
@@ -314,7 +314,7 @@ class RhoViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun answerPermission(approve: Boolean) {
         val req = _pendingPermission.value ?: return
-        permissionAnswers.record(req.requestId, req.id, approve)
+        promptAnswers.record(req.requestId, req.id, permissionReply(approve))
         val c = client
         if (c == null) {
             loop.nudge()
@@ -325,9 +325,9 @@ class RhoViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Hands every unsent answer to [c], closing each prompt it takes. */
     private suspend fun sendAnswers(c: DaemonClient) {
-        for (a in permissionAnswers.pending()) {
-            runCatching { c.respond(a.rpcId, permissionReply(a.approve)) }.onSuccess {
-                permissionAnswers.sent(a.requestId)
+        for (a in promptAnswers.pending()) {
+            runCatching { c.respond(a.rpcId, a.reply) }.onSuccess {
+                promptAnswers.sent(a.requestId)
                 if (_pendingPermission.value?.requestId == a.requestId) _pendingPermission.value = null
             }
         }

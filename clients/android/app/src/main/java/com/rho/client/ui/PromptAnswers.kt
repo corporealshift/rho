@@ -6,7 +6,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.json.JsonElement
 
 /**
- * The answers given to permission prompts, kept until the daemon has them.
+ * The answers given to the daemon's prompts — permission requests and
+ * questions alike — kept until the daemon has them.
  *
  * A phone loses its connection all the time: Android freezes a backgrounded
  * app, and the socket dies without anyone noticing until the next ping. An
@@ -20,10 +21,13 @@ import kotlinx.serialization.json.JsonElement
  * a late one. So an answer is kept here: unsent until a connection takes it,
  * then remembered so that a prompt asked again gets the same answer
  * automatically instead of asking the person twice.
+ *
+ * The reply is whatever the prompt's answer envelope is — a verdict for a
+ * permission request, an answer for a question — so both kinds share one store.
  */
-class PermissionAnswers(private val remember: Int = 64) {
+class PromptAnswers(private val remember: Int = 64) {
 
-    data class Answer(val requestId: String, val rpcId: JsonElement, val approve: Boolean)
+    data class Answer(val requestId: String, val rpcId: JsonElement, val reply: JsonElement)
 
     private val answers = LinkedHashMap<String, Answer>()
     private val _unsent = MutableStateFlow<Set<String>>(emptySet())
@@ -33,9 +37,9 @@ class PermissionAnswers(private val remember: Int = 64) {
 
     /** Records an answer. It stays unsent until [sent] is called for it. */
     @Synchronized
-    fun record(requestId: String, rpcId: JsonElement, approve: Boolean) {
+    fun record(requestId: String, rpcId: JsonElement, reply: JsonElement) {
         answers.remove(requestId)
-        answers[requestId] = Answer(requestId, rpcId, approve)
+        answers[requestId] = Answer(requestId, rpcId, reply)
         while (answers.size > remember) {
             val oldest = answers.keys.first()
             answers.remove(oldest)
