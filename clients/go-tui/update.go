@@ -289,6 +289,15 @@ func (m model) onPickerKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		chosen := m.sessions[m.cursorAt].SessionID
 		return m, m.emit(action{kind: actArchive, sessionID: chosen})
+	case "n":
+		// A new session is made from the sessions in use, never from the
+		// archive (issue 205). The picker closes at once: creation is one
+		// fast RPC, and createdMsg attaches the view to the result.
+		if m.pickingArchived {
+			return m, nil
+		}
+		m.picking = false
+		return m, m.emit(action{kind: actNew, workspace: m.workspace})
 	case "r", "enter":
 		if m.cursorAt >= len(m.sessions) || (msg.String() == "r" && !m.pickingArchived) {
 			return m, nil

@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -315,6 +316,77 @@ func TestEmptyPickerSaysSo(t *testing.T) {
 	m, _ = send(m, sessionsMsg{sessions: nil})
 	if !strings.Contains(m.View(), "no sessions") {
 		t.Error("an empty list should say so rather than show an empty box")
+	}
+}
+
+// withWorkspace gives the model the session event it would get from a real
+// log, so its workspace is the one the daemon recorded.
+func withWorkspace(t *testing.T, m model, ws string) model {
+	t.Helper()
+	sess, err := json.Marshal(protocol.SessionData{Workspace: ws, WorkspaceKey: "k"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	next, _ := send(m, eventMsg{ev: protocol.Event{ID: "e0", Type: protocol.EventSession, Data: sess}})
+	return next
+}
+
+// The picker could switch and archive but never create (issue 205): n starts
+// a new session in the workspace the current one lives in.
+func TestPickerNewSessionActionCarriesTheWorkspace(t *testing.T) {
+	actions := make(chan action, 2)
+	m := withWorkspace(t, sized(t, actions), "/home/k/code/rho")
+	m, _ = send(m, sessionsMsg{sessions: []goclient.SessionSummary{
+		{SessionID: "01ARZ3NDEKTSV4RRFFQ69G5FAV", State: "idle", Workspace: "/home/k/code/rho"},
+	}})
+
+	m, cmd := send(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'n'}})
+	if cmd == nil {
+		t.Fatal("n should produce an action")
+	}
+	cmd()
+	a := <-actions
+	if a.kind != actNew {
+		t.Fatalf("action: %+v, want actNew", a)
+	}
+	if a.workspace != "/home/k/code/rho" {
+		t.Errorf("workspace: got %q, want the current session's", a.workspace)
+	}
+	if m.picking {
+		t.Error("the picker should close once a new session is under way")
+	}
+}
+
+// Starting a session from the archive view would be a surprise: the archive
+// is for reading old sessions, and n stays off there.
+func TestPickerNewSessionIsOffInTheArchive(t *testing.T) {
+	actions := make(chan action, 1)
+	m := withWorkspace(t, sized(t, actions), "/w")
+	m, _ = send(m, sessionsMsg{sessions: []goclient.SessionSummary{
+		{SessionID: "01ARZ3NDEKTSV4RRFFQ69G5FAV", State: "archived", Workspace: "/w"},
+	}, archived: true})
+
+	m, cmd := send(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'n'}})
+	if cmd != nil {
+		cmd()
+	}
+	select {
+	case a := <-actions:
+		t.Fatalf("nothing should be sent from the archive, got %v", a.kind)
+	default:
+	}
+	if !m.picking {
+		t.Error("the archive view should stay open")
+	}
+}
+
+func TestPickerHelpAdvertisesTheNewKey(t *testing.T) {
+	m := sized(t, nil)
+	m, _ = send(m, sessionsMsg{sessions: []goclient.SessionSummary{
+		{SessionID: "01ARZ3NDEKTSV4RRFFQ69G5FAV", State: "idle", Workspace: "/w"},
+	}})
+	if view := stripANSI(m.picker()); !strings.Contains(view, "n new") {
+		t.Errorf("the picker's help should list the new key:\n%s", view)
 	}
 }
 

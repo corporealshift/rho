@@ -1,6 +1,6 @@
 # Tasks — issue 205: create a new session from the TUI's sessions screen
 
-- [ ] The picker's `n` key starts a new session in the current workspace
+- [x] The picker's `n` key starts a new session in the current workspace
   Adds the `workspace` field to the model (set from `SessionData`, cleared in
   `reset`), the `actNew` action kind and `action.workspace`, the `n` case in
   `onPickerKey` (inactive in the archive view), and the picker help line and

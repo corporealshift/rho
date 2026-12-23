@@ -21,6 +21,8 @@ type action struct {
 
 	// text carries a prompt or a brief
 	text string
+	// workspace is the project directory actNew creates the session in.
+	workspace string
 	// labels are the whole new label list a /run, /goal or /skip sets.
 	labels []string
 }
@@ -35,6 +37,7 @@ const (
 	actStop
 	actCompact
 	actAttach
+	actNew
 	actListSessions
 	actListArchived
 	actArchive

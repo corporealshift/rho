@@ -108,6 +108,10 @@ type model struct {
 	tasks []protocol.Task
 	goal  *protocol.GoalData
 
+	// workspace is the session's project directory, from its first event.
+	// Starting a new session from the picker creates it in the same place.
+	workspace string
+
 	// parent and labels are the session's options (spec 3.1). A step of a
 	// run points at the run's home; the home's labels say how far it is.
 	parent string
@@ -245,6 +249,7 @@ func (m *model) appendEventWithoutRefresh(ev protocol.Event) {
 		var d protocol.SessionData
 		if unmarshal(ev, &d) == nil {
 			m.contextWindow = d.ContextWindow
+			m.workspace = d.Workspace
 			m.parent, m.labels = d.Options.Parent, d.Options.Labels
 			m.contextSize = d.Options.Context
 			m.effort = d.Options.Effort
@@ -361,6 +366,7 @@ func (m *model) reset(sessionID string) {
 	m.tasks = nil
 	m.goal = nil
 	m.parent, m.labels = "", nil
+	m.workspace = ""
 	m.contextSize = ""
 	m.effort = ""
 	m.artifacts, m.lastArtifact = nil, ""

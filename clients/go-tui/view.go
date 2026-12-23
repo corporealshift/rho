@@ -123,8 +123,8 @@ func taskLine(t protocol.Task) string {
 // picker lists the sessions to switch between.
 func (m model) picker() string {
 	var b strings.Builder
-	title, empty, help := "Sessions", "no sessions yet — start one with `rho run`",
-		"↑↓ move · →← fold · enter attach · a archive · tab archived · esc"
+	title, empty, help := "Sessions", "no sessions yet — n starts one here",
+		"↑↓ move · →← fold · enter attach · n new · a archive · tab arch · esc"
 	if m.pickingArchived {
 		title, empty, help = "Archived sessions", "nothing archived",
 			"↑↓ move · →← fold · enter restore and attach · tab back · esc"
