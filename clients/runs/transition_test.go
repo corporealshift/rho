@@ -56,6 +56,12 @@ func TestTransition(t *testing.T) {
 					t.Errorf("failed at %q", r.FailedAt)
 				}
 			}},
+		{name: "ci starved fails at ci with its reason", from: at(StepCI), o: Outcome{OK: true, CI: CIStarved, Why: "gate (macos-latest) never got a runner"}, want: StepFailed,
+			check: func(t *testing.T, r Run) {
+				if r.FailedAt != StepCI || r.Why != "gate (macos-latest) never got a runner" || r.CIFixes != 0 {
+					t.Errorf("failed at %q, why %q, fixes %d", r.FailedAt, r.Why, r.CIFixes)
+				}
+			}},
 		{name: "ci pending waits", from: Run{Step: StepCI, Attempt: 2}, o: Outcome{Wait: true}, want: StepCI,
 			check: func(t *testing.T, r Run) {
 				if r.Attempt != 2 {
@@ -189,6 +195,7 @@ func TestResume(t *testing.T) {
 		{StepWork, StepWork},
 		{StepFinalReview, StepFinalReview},
 		{StepPR, StepPR},
+		{StepCI, StepCI},
 		{StepCIFix, StepCI},
 		// Steps the runner had before it was one session.
 		{"verify", StepWork},
@@ -196,13 +203,20 @@ func TestResume(t *testing.T) {
 		{"replan-review", StepWork},
 	}
 	for _, tt := range tests {
-		r := Run{Step: StepFailed, FailedAt: tt.failedAt, Why: "x", Attempt: 2, CIFixes: MaxCIFixes, Session: "S"}
+		r := Run{Step: StepFailed, FailedAt: tt.failedAt, Why: "x", Attempt: 2, CIFixes: MaxCIFixes, Session: "S",
+			InfraWaits: 2, Stale: true, JudgedHead: "abc", JudgedFailed: "lint|FAILURE|x",
+			InfraSeen: "gate|CANCELLED|y", InfraAt: time.Now()}
 		got := Resume(r)
 		if got.Step != tt.want || got.FailedAt != "" || got.Why != "" || got.Attempt != 0 || got.Waiting != tt.want.Session() || got.Session != "S" {
 			t.Errorf("resume from %q = %+v", tt.failedAt, got)
 		}
-		if tt.failedAt == StepCIFix && got.CIFixes != 0 {
-			t.Errorf("ci fixes = %d", got.CIFixes)
+		if got.CIFixes != 0 || got.InfraWaits != 0 || got.Stale {
+			t.Errorf("resume from %q kept the CI counters: %+v", tt.failedAt, got)
+		}
+		// The judgment goes too: a resumed run that kept it would sit on the
+		// stale gate seeing the same checks it already judged.
+		if got.JudgedHead != "" || got.JudgedFailed != "" || got.InfraSeen != "" || !got.InfraAt.IsZero() {
+			t.Errorf("resume from %q kept the CI judgment: %+v", tt.failedAt, got)
 		}
 	}
 	if r := Resume(at(StepWork)); r.Step != StepWork {

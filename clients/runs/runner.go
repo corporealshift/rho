@@ -956,9 +956,22 @@ func (rn *Runner) perform(ctx context.Context, d Daemon, r *Run) (Outcome, error
 		rn.logf("run %s: merged %s into %s", r.Home, r.PRURL, r.Base)
 		return Outcome{OK: true}, nil
 	case StepPush:
-		err := rn.Git.Push(ctx, r.Worktree, r.Branch)
+		head, err := rn.Git.Head(ctx, r.Worktree)
+		if err != nil {
+			return Outcome{Why: err.Error()}, nil
+		}
+		err = rn.Git.Push(ctx, r.Worktree, r.Branch)
 		if err == nil {
-			rn.logf("run %s: pushed a fix to %s", r.Home, r.Branch)
+			// A new head deserves the same patience for its checks to
+			// register as the PR's first did; without this a head more than
+			// noChecksWait after the PR opened reads as a repository with no
+			// CI, and passes.
+			r.CISince = rn.Now()
+			if r.JudgedHead != "" && head == r.JudgedHead {
+				rn.logf("run %s: the fix made no new commits to %s", r.Home, r.Branch)
+			} else {
+				rn.logf("run %s: pushed a fix to %s", r.Home, r.Branch)
+			}
 			return Outcome{OK: true}, nil
 		}
 		if !rejected(err) {
@@ -973,6 +986,7 @@ func (rn *Runner) perform(ctx context.Context, d Daemon, r *Run) (Outcome, error
 		if err := rn.resetHard(ctx, r.Worktree, "origin/"+r.Branch); err != nil {
 			return Outcome{Why: err.Error()}, nil
 		}
+		r.CISince = rn.Now()
 		rn.logf("run %s: %s moved while it was being fixed; watching its new head", r.Home, r.Branch)
 		return Outcome{OK: true}, nil
 	}
@@ -983,51 +997,139 @@ func (rn *Runner) perform(ctx context.Context, d Daemon, r *Run) (Outcome, error
 // deciding the repository has no CI.
 const noChecksWait = 10 * time.Minute
 
+// maxInfraWaits is how many times a check whose job never got a runner is
+// counted and rerun before the run is blocked as starved.
+const maxInfraWaits = 3
+
+// infraRetry is how long a set of never-started checks must stay unchanged
+// before the next detection counts again: the same cancellation is counted
+// once, but a cancelled check that stays cancelled, or a rerun GitHub
+// refuses, is counted again at this pace until the bound ends the run.
+const infraRetry = 10 * time.Minute
+
 // ci polls the PR's checks once.
 func (rn *Runner) ci(ctx context.Context, r *Run) Outcome {
-	result, failed, err := rn.pollCI(ctx, r.Worktree, r.PR, r.CISince)
+	result, head, failed, err := rn.pollCI(ctx, r.Worktree, r.PR, r.CISince)
 	switch {
 	case err != nil:
 		return Outcome{Why: err.Error()}
 	case result == CIPending:
 		return Outcome{Wait: true}
 	case result == CIFail:
+		fp := checkFingerprint(failed)
+		if o, starved := rn.starved(ctx, r, failed, fp); starved {
+			return o
+		}
+		r.InfraWaits, r.InfraSeen, r.InfraAt = 0, "", time.Time{}
+		// Checks already judged on an unchanged head are not new: a no-op
+		// fix push left them exactly as they were, and judging them again is
+		// the loop that burned five fix sessions on PR #209.
+		if head != "" && head == r.JudgedHead && fp == r.JudgedFailed {
+			if !r.Stale {
+				r.Stale = true
+				rn.logf("run %s: CI has nothing new since it was last judged; waiting", r.Home)
+			}
+			return Outcome{Wait: true}
+		}
+		r.JudgedHead, r.JudgedFailed, r.Stale = head, fp, false
 		r.Output = rn.failures(ctx, r.Worktree, failed)
 		rn.logf("run %s: CI failed", r.Home)
 		return Outcome{OK: true, CI: result, Note: r.Output}
 	case result == CIPass:
+		// A pass is never gated: a rerun can legitimately pass on the head
+		// a fail was judged on.
+		r.InfraWaits, r.InfraSeen, r.InfraAt = 0, "", time.Time{}
 		rn.logf("run %s: CI passed", r.Home)
 	}
 	return Outcome{OK: true, CI: result}
 }
 
+// starved judges a failed set of checks whose jobs may never have started:
+// every one in an infra state, and every one showing no log content. When
+// they are, the run does not go to ci-fix — the fix would have nothing to
+// fix. The first detection asks GitHub to rerun each Actions run behind the
+// checks and waits; the same set is not counted again until infraRetry has
+// passed; at maxInfraWaits the run is blocked at ci as starved. The bool
+// says whether the outcome is starved's and not the caller's.
+func (rn *Runner) starved(ctx context.Context, r *Run, failed []Check, fp string) (Outcome, bool) {
+	for _, c := range failed {
+		if !infraFailed(c) {
+			return Outcome{}, false
+		}
+	}
+	if fp == r.InfraSeen && rn.Now().Sub(r.InfraAt) < infraRetry {
+		return Outcome{Wait: true}, true
+	}
+	var ids []string
+	seen := map[string]bool{}
+	for _, c := range failed {
+		if id := RunID(c.Link); id != "" && !seen[id] {
+			seen[id] = true
+			ids = append(ids, id)
+		}
+	}
+	// A log with content says a job did start, so this is a failure of the
+	// code's, however the check is concluded. An error counts as empty: the
+	// log cannot say the job ran either.
+	for _, id := range ids {
+		log, err := rn.GH.FailedLog(ctx, r.Worktree, id)
+		if err == nil && strings.TrimSpace(log) != "" {
+			return Outcome{}, false
+		}
+	}
+	if r.InfraWaits >= maxInfraWaits {
+		names := make([]string, 0, len(failed))
+		for _, c := range failed {
+			names = append(names, c.Name+" ("+strings.ToUpper(c.State)+")")
+		}
+		return Outcome{OK: true, CI: CIStarved,
+			Why: fmt.Sprintf("runner starved: %s never started after %d reruns",
+				strings.Join(names, ", "), r.InfraWaits)}, true
+	}
+	for _, id := range ids {
+		if err := rn.GH.Rerun(ctx, r.Worktree, id); err != nil {
+			rn.logf("run %s: rerunning %s: %v", r.Home, id, err)
+		}
+	}
+	r.InfraWaits++
+	r.InfraSeen, r.InfraAt = fp, rn.Now()
+	rn.logf("run %s: %d of %d: the checks' jobs never got a runner; rerun asked for, waiting",
+		r.Home, r.InfraWaits, maxInfraWaits)
+	// A wait is not saved otherwise, and the count must outlive this poll.
+	if err := rn.save(r); err != nil {
+		return Outcome{Why: err.Error()}, true
+	}
+	return Outcome{Wait: true}, true
+}
+
 // pollCI reads a PR's state and checks once: merged, closed, pending, failed
-// with the checks that failed, or passed. A PR with no checks is pending
-// until noChecksWait after since, and then passed: the repository has no CI.
-func (rn *Runner) pollCI(ctx context.Context, dir string, n int, since time.Time) (string, []Check, error) {
-	state, checks, err := rn.GH.PRChecks(ctx, dir, n)
+// with the checks that failed, or passed. It also returns the PR's head sha,
+// the commit its checks belong to. A PR with no checks is pending until
+// noChecksWait after since, and then passed: the repository has no CI.
+func (rn *Runner) pollCI(ctx context.Context, dir string, n int, since time.Time) (string, string, []Check, error) {
+	state, head, checks, err := rn.GH.PRChecks(ctx, dir, n)
 	if err != nil {
-		return "", nil, err
+		return "", "", nil, err
 	}
 	switch strings.ToUpper(state) {
 	case "MERGED":
-		return CIMerged, nil, nil
+		return CIMerged, head, nil, nil
 	case "CLOSED":
-		return CIClosed, nil, nil
+		return CIClosed, head, nil, nil
 	}
 	switch Classify(checks) {
 	case CIPending:
-		return CIPending, nil, nil
+		return CIPending, head, nil, nil
 	case CINone:
 		if rn.Now().Sub(since) < noChecksWait {
-			return CIPending, nil, nil
+			return CIPending, head, nil, nil
 		}
 		rn.logf("PR %d: no checks reported in %s; taken as passed", n, noChecksWait)
-		return CIPass, nil, nil
+		return CIPass, head, nil, nil
 	case CIFail:
-		return CIFail, Failed(checks), nil
+		return CIFail, head, Failed(checks), nil
 	}
-	return CIPass, nil, nil
+	return CIPass, head, nil, nil
 }
 
 // failures is each failed check, with the end of its Actions log when it has

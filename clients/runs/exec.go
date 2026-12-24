@@ -289,16 +289,17 @@ func firstLines(s string, n int) string {
 	return strings.Join(ls, "\n")
 }
 
-// PRChecks is a PR's state (OPEN, MERGED or CLOSED) and its checks. It reads
-// them with gh pr view, which, unlike gh pr checks, does not exit non-zero
-// while a check is pending or failing.
-func (g GHCLI) PRChecks(ctx context.Context, dir string, n int) (string, []Check, error) {
-	out, err := g.Run(ctx, dir, nil, "gh", "pr", "view", strconv.Itoa(n), "--json", "state,statusCheckRollup")
+// PRChecks is a PR's state (OPEN, MERGED or CLOSED), the head sha its checks
+// belong to, and its checks. It reads them with gh pr view, which, unlike gh
+// pr checks, does not exit non-zero while a check is pending or failing.
+func (g GHCLI) PRChecks(ctx context.Context, dir string, n int) (string, string, []Check, error) {
+	out, err := g.Run(ctx, dir, nil, "gh", "pr", "view", strconv.Itoa(n), "--json", "state,headRefOid,statusCheckRollup")
 	if err != nil {
-		return "", nil, err
+		return "", "", nil, err
 	}
 	var v struct {
 		State  string `json:"state"`
+		Head   string `json:"headRefOid"`
 		Checks []struct {
 			Typename   string `json:"__typename"`
 			Name       string `json:"name"`
@@ -311,7 +312,7 @@ func (g GHCLI) PRChecks(ctx context.Context, dir string, n int) (string, []Check
 		} `json:"statusCheckRollup"`
 	}
 	if err := json.Unmarshal(out, &v); err != nil {
-		return "", nil, fmt.Errorf("gh pr view: %w", err)
+		return "", "", nil, fmt.Errorf("gh pr view: %w", err)
 	}
 	var checks []Check
 	for _, c := range v.Checks {
@@ -325,7 +326,15 @@ func (g GHCLI) PRChecks(ctx context.Context, dir string, n int) (string, []Check
 		}
 		checks = append(checks, Check{Name: c.Name, State: state, Link: c.DetailsURL})
 	}
-	return v.State, checks, nil
+	return v.State, v.Head, checks, nil
+}
+
+// Rerun reruns the failed jobs of an Actions run, for a check whose job never
+// got one. Best effort: a refusal is the caller's to log, and the bounded
+// wait proceeds either way.
+func (g GHCLI) Rerun(ctx context.Context, dir, runID string) error {
+	_, err := g.Run(ctx, dir, nil, "gh", "run", "rerun", runID, "--failed")
+	return err
 }
 
 // maxCheckOutput is how much of a failed CI log is kept, from the end.

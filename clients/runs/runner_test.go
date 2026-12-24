@@ -428,6 +428,7 @@ func (c *fakeClaude) Ask(_ context.Context, _, prompt string) (string, error) {
 
 type poll struct {
 	state  string
+	head   string
 	checks []Check
 	err    error
 }
@@ -438,6 +439,14 @@ type fakeGH struct {
 	// whose one check passed.
 	polls []poll
 	logs  []string
+	// logTexts overrides FailedLog's answer for a run id, so a test can serve
+	// an empty log for a check whose job never started; an id absent here gets
+	// the default non-empty log.
+	logTexts map[string]string
+	// reruns are each run id Rerun was asked for, whether it was refused or
+	// not; rerunErr, when set, is what every Rerun refuses with.
+	reruns   []string
+	rerunErr error
 	// issueComments are "#n: body".
 	issueComments []string
 	// existing is a PR already open for the run's branch, by number; zero
@@ -478,18 +487,26 @@ func (g *fakeGH) CommentIssue(_ context.Context, _ string, n int, body string) e
 	return nil
 }
 
-func (g *fakeGH) PRChecks(context.Context, string, int) (string, []Check, error) {
+func (g *fakeGH) PRChecks(context.Context, string, int) (string, string, []Check, error) {
 	if len(g.polls) == 0 {
-		return "OPEN", []Check{{Name: "build", State: "SUCCESS"}}, nil
+		return "OPEN", "", []Check{{Name: "build", State: "SUCCESS"}}, nil
 	}
 	p := g.polls[0]
 	g.polls = g.polls[1:]
-	return p.state, p.checks, p.err
+	return p.state, p.head, p.checks, p.err
 }
 
 func (g *fakeGH) FailedLog(_ context.Context, _, id string) (string, error) {
 	g.logs = append(g.logs, id)
+	if text, ok := g.logTexts[id]; ok {
+		return text, nil
+	}
 	return "log of run " + id + ": gofmt -l found stats.go", nil
+}
+
+func (g *fakeGH) Rerun(_ context.Context, _, id string) error {
+	g.reruns = append(g.reruns, id)
+	return g.rerunErr
 }
 
 var (
@@ -1187,6 +1204,257 @@ func TestARunWaitingOnCIHoldsNoSlot(t *testing.T) {
 	r := g.opened("H1")
 	if r.Step != StepCI || r.Session == "" || g.rn.Busy() != 0 {
 		t.Errorf("run = %+v, busy %d", r, g.rn.Busy())
+	}
+}
+
+// The fake serves a head per poll, an empty log on demand and records
+// reruns, so the starved-check and stale-check tests can drive the runner's
+// CI logic against checks whose job never started.
+func TestFakeGHServesHeadEmptyLogsAndReruns(t *testing.T) {
+	g := &fakeGH{
+		polls: []poll{{
+			state: "OPEN", head: "abc123",
+			checks: []Check{{Name: "gate (macos)", State: "CANCELLED", Link: "https://github.com/kyle/x/actions/runs/99/job/1"}},
+		}},
+		logTexts: map[string]string{"99": ""},
+	}
+	state, head, checks, err := g.PRChecks(context.Background(), "C:/w", 7)
+	if err != nil || state != "OPEN" || head != "abc123" || len(checks) != 1 {
+		t.Fatalf("PRChecks = %q, head %q, %+v, %v", state, head, checks, err)
+	}
+	if log, err := g.FailedLog(context.Background(), "C:/w", "99"); err != nil || log != "" {
+		t.Errorf("empty log = %q, %v", log, err)
+	}
+	if err := g.Rerun(context.Background(), "C:/w", "99"); err != nil || !slices.Equal(g.reruns, []string{"99"}) {
+		t.Errorf("rerun recorded %q, %v", g.reruns, err)
+	}
+}
+
+// cancelledNoLog is a gate check queued, never given a runner, and cancelled
+// with an empty log — run 01MAGF48X…, PR #209.
+func cancelledNoLog(job int) poll {
+	return poll{state: "OPEN", head: "h1", checks: []Check{
+		{Name: "gate (macos)", State: "CANCELLED",
+			Link: fmt.Sprintf("https://github.com/kyle/x/actions/runs/99/job/%d", job)}}}
+}
+
+// A check whose job never started is rerun and waited on, never sent to a
+// ci-fix session that would have nothing to fix; after the bound the run is
+// blocked at ci with a clear reason. Pending polls in between — a rerun that
+// queued and was cancelled again — neither reset the count nor let the same
+// cancellation count twice.
+func TestACancelledCheckWithNoLogNeverStartsCiFix(t *testing.T) {
+	g := newRig(t)
+	g.gh.logTexts = map[string]string{"99": ""}
+	for job := 1; job <= maxInfraWaits+1; job++ {
+		g.gh.polls = append(g.gh.polls, cancelledNoLog(job), pending)
+	}
+	r := g.opened("H1") // the first cancellation: rerun asked for
+	if r.Step != StepCI {
+		t.Fatalf("run = %+v\nlog:\n%s", r, g.log.String())
+	}
+	if r.CIFixes != 0 || len(g.gh.reruns) != 1 || r.InfraWaits != 1 {
+		t.Fatalf("run = %+v, reruns %q", r, g.gh.reruns)
+	}
+	for range maxInfraWaits {
+		g.tick() // the rerun queued: pending counts nothing
+		if r.Step != StepCI {
+			t.Fatalf("run = %+v\nlog:\n%s", r, g.log.String())
+		}
+		g.now = g.now.Add(infraRetry)
+		g.tick() // cancelled again, a new job link: counted, rerun asked
+	}
+	if len(g.gh.reruns) != maxInfraWaits {
+		t.Errorf("reruns %q, want %d", g.gh.reruns, maxInfraWaits)
+	}
+	if r.Step != StepFailed || r.FailedAt != StepCI || r.CIFixes != 0 {
+		t.Errorf("run = %+v\nlog:\n%s", r, g.log.String())
+	}
+	if !strings.Contains(r.Why, "never started") || !strings.Contains(r.Why, "gate (macos)") {
+		t.Errorf("why = %q", r.Why)
+	}
+}
+
+// The same cancelled check, same link, in consecutive polls is counted once:
+// GitHub shows it until a rerun replaces it, and counting every poll would
+// end the run within three polls of the first cancellation.
+func TestTheSameCancelledCheckIsCountedOnce(t *testing.T) {
+	g := newRig(t)
+	g.gh.logTexts = map[string]string{"99": ""}
+	one := cancelledNoLog(1)
+	for range maxInfraWaits + 2 {
+		g.gh.polls = append(g.gh.polls, one)
+	}
+	r := g.opened("H1")
+	g.tick()
+	g.tick()
+	if len(g.gh.reruns) != 1 || r.InfraWaits != 1 || r.Step != StepCI {
+		t.Errorf("run = %+v, reruns %q", r, g.gh.reruns)
+	}
+	g.now = g.now.Add(infraRetry)
+	g.tick()
+	if len(g.gh.reruns) != 2 || r.InfraWaits != 2 {
+		t.Errorf("run = %+v, reruns %q", r, g.gh.reruns)
+	}
+}
+
+// A rerun GitHub refuses is logged and paced by infraRetry, and the bound
+// still ends the run.
+func TestARefusedRerunStillBlocks(t *testing.T) {
+	g := newRig(t)
+	g.gh.logTexts = map[string]string{"99": ""}
+	g.gh.rerunErr = errors.New("could not rerun: run not completed")
+	one := cancelledNoLog(1)
+	for range maxInfraWaits + 1 {
+		g.gh.polls = append(g.gh.polls, one)
+	}
+	r := g.opened("H1")
+	if r.Step != StepCI {
+		t.Fatalf("run = %+v", r)
+	}
+	for range maxInfraWaits {
+		g.now = g.now.Add(infraRetry)
+		g.tick()
+	}
+	if len(g.gh.reruns) != maxInfraWaits {
+		t.Errorf("reruns %q, want %d", g.gh.reruns, maxInfraWaits)
+	}
+	if r.Step != StepFailed || r.FailedAt != StepCI || r.CIFixes != 0 {
+		t.Errorf("run = %+v\nlog:\n%s", r, g.log.String())
+	}
+	if !strings.Contains(g.log.String(), "could not rerun") {
+		t.Errorf("the refusal was not logged:\n%s", g.log.String())
+	}
+}
+
+// A rerun that gets the check started ends it: the run waits through the
+// queue — which does not reset the count — and passes.
+func TestARerunThatQueuesThenPassesEndsTheRun(t *testing.T) {
+	g := newRig(t)
+	g.gh.logTexts = map[string]string{"99": ""}
+	g.gh.polls = []poll{cancelledNoLog(1), pending}
+	r := g.opened("H1")
+	if r.Step != StepCI || r.InfraWaits != 1 || len(g.gh.reruns) != 1 {
+		t.Fatalf("run = %+v, reruns %q", r, g.gh.reruns)
+	}
+	g.tick()
+	if r.Step != StepCI || r.InfraWaits != 1 {
+		t.Errorf("a pending poll moved the run or the count: %+v", r)
+	}
+	g.tick() // nothing left to poll: the checks passed
+	if r.Step != StepDone || r.InfraWaits != 0 {
+		t.Errorf("run = %+v\nlog:\n%s", r, g.log.String())
+	}
+}
+
+// The same failed checks on the same head sha are the checks already judged:
+// a fix push that committed nothing must not re-enter ci-fix from them. A new
+// run link is a new set, and is judged again.
+func TestChecksAlreadyJudgedOnAnUnchangedHeadDoNotReenterCiFix(t *testing.T) {
+	g := newRig(t)
+	judged := poll{state: "OPEN", head: "h1", checks: []Check{
+		{Name: "lint", State: "FAILURE", Link: "https://github.com/kyle/x/actions/runs/42/job/1"},
+		{Name: "build", State: "SUCCESS"}}}
+	g.gh.polls = []poll{judged}
+	r := g.opened("H1")
+	if r.Step != StepCIFix || r.CIFixes != 1 {
+		t.Fatalf("run = %+v\nlog:\n%s", r, g.log.String())
+	}
+	g.gh.polls = []poll{judged}
+	g.finish(nil) // the fix committed nothing
+	g.tick()
+	if r.Step != StepCI || r.CIFixes != 1 {
+		t.Errorf("the stale checks judged again: run = %+v\nlog:\n%s", r, g.log.String())
+	}
+	if !strings.Contains(g.log.String(), "nothing new") {
+		t.Errorf("the wait was not logged:\n%s", g.log.String())
+	}
+	// A new run link is a new set: judged, and the loop goes on.
+	g.gh.polls = []poll{{state: "OPEN", head: "h1", checks: []Check{
+		{Name: "lint", State: "FAILURE", Link: "https://github.com/kyle/x/actions/runs/43/job/1"},
+		{Name: "build", State: "SUCCESS"}}}}
+	g.finish(map[string]string{"stats.go": "x"})
+	g.tick()
+	if r.Step != StepCIFix || r.CIFixes != 2 {
+		t.Errorf("a new run link did not judge again: run = %+v\nlog:\n%s", r, g.log.String())
+	}
+}
+
+// A pass is never gated by the previous fail's fingerprint: a rerun can
+// legitimately pass on the head the fail was judged on.
+func TestAPassOnTheJudgedHeadIsNotGated(t *testing.T) {
+	g := newRig(t)
+	g.gh.polls = []poll{{state: "OPEN", head: "h1", checks: []Check{
+		{Name: "lint", State: "FAILURE", Link: "https://github.com/kyle/x/actions/runs/42/job/1"}}}}
+	r := g.opened("H1")
+	if r.Step != StepCIFix {
+		t.Fatalf("run = %+v", r)
+	}
+	g.finish(map[string]string{"stats.go": "fixed"})
+	g.gh.polls = []poll{{state: "OPEN", head: "h1", checks: []Check{
+		{Name: "lint", State: "SUCCESS"}}}}
+	g.tick()
+	if r.Step != StepDone {
+		t.Errorf("the pass was gated: run = %+v\nlog:\n%s", r, g.log.String())
+	}
+}
+
+// A fix session with nothing to fix commits nothing. The push still runs —
+// skipping it would bypass the rejected-push reset path — but it does not
+// claim a fix, and CI waits on the unchanged head instead of re-failing from
+// the checks already judged on it.
+func TestACiFixThatCommitsNothingDoesNotClaimAFix(t *testing.T) {
+	g := newRig(t)
+	g.gh.polls = []poll{pending}
+	r := g.opened("H1")
+	if r.Step != StepCI {
+		t.Fatalf("run = %+v\nlog:\n%s", r, g.log.String())
+	}
+	head, err := g.git.Head(context.Background(), r.Worktree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	failingOnHead := poll{state: "OPEN", head: head, checks: []Check{
+		{Name: "lint", State: "FAILURE", Link: "https://github.com/kyle/x/actions/runs/42/job/1"},
+		{Name: "build", State: "SUCCESS"}}}
+	g.gh.polls = []poll{failingOnHead, failingOnHead}
+	g.tick()
+	if r.Step != StepCIFix || r.CIFixes != 1 {
+		t.Fatalf("run = %+v\nlog:\n%s", r, g.log.String())
+	}
+	g.finish(nil) // the session commits nothing
+	g.now = g.now.Add(time.Minute)
+	g.tick()
+	if r.Step != StepCI || r.CIFixes != 1 {
+		t.Errorf("the unchanged head re-failed: run = %+v\nlog:\n%s", r, g.log.String())
+	}
+	log := g.log.String()
+	if strings.Contains(log, "pushed a fix") {
+		t.Errorf("a fix that committed nothing claimed to have pushed:\n%s", log)
+	}
+	if !strings.Contains(log, "made no new commits") {
+		t.Errorf("the no-op push was not logged honestly:\n%s", log)
+	}
+	if !r.CISince.Equal(g.now) {
+		t.Errorf("CISince = %v, want the push's %v", r.CISince, g.now)
+	}
+	// A changed check set judges again, and a fix that commits pushes and
+	// claims it.
+	g.gh.polls = []poll{{state: "OPEN", head: head, checks: []Check{
+		{Name: "lint", State: "FAILURE", Link: "https://github.com/kyle/x/actions/runs/43/job/1"},
+		{Name: "build", State: "SUCCESS"}}}}
+	g.finish(map[string]string{"stats.go": "x"})
+	g.tick()
+	if r.Step != StepCIFix || r.CIFixes != 2 {
+		t.Errorf("a new run link did not judge again: run = %+v\nlog:\n%s", r, g.log.String())
+	}
+	g.finish(map[string]string{"stats.go": "y"})
+	g.tick() // push, then the empty queue's check passes
+	if !strings.Contains(g.log.String(), "pushed a fix") {
+		t.Errorf("a fix that committed was not claimed:\n%s", g.log.String())
+	}
+	if r.Step != StepDone {
+		t.Errorf("run = %+v\nlog:\n%s", r, g.log.String())
 	}
 }
 
