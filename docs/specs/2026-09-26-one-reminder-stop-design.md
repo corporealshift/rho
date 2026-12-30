@@ -30,9 +30,10 @@ round, and there a goal is set.
 
 ## What Kyle wants at the end of a turn
 
-When a turn has done work, the work is committed and there is a pull request. Unfinished
-work is not pushed, and the model says what is left. Whether work is finished is the
-model's call: rho cannot tell, and the task list is not reliable enough to decide it.
+When a turn has done work, the work is committed on a branch. A pull request is
+optional: stopping without one is allowed. Unfinished work is not pushed, and the
+model says what is left. Whether work is finished is the model's call: rho cannot
+tell, and the task list is not reliable enough to decide it.
 
 ## Decision
 
@@ -45,8 +46,6 @@ if at least one of these holds:
 - files the session changed are not committed (split as in the tree veto, with build
   output summarised);
 - the session committed onto `main` or `master`;
-- the session committed, and the branch has no pull request (`gh pr view`; if `gh`
-  cannot say, nothing is claimed);
 - the session's commits added build output;
 - tasks are still open or blocked without a note;
 - a task's check last failed;
@@ -54,8 +53,9 @@ if at least one of these holds:
 
 The reminder says it is rho's, not the person's. It quotes the person's last message
 and says to stay within it. Then it gives the facts, and asks: if the work is finished,
-mark finished tasks done, commit on a branch and open a pull request; if it is not, do
-not push, and say what is left. It ends by saying the model may stop after answering.
+mark finished tasks done and commit on a branch (a pull request is optional, only if
+the person asked); if it is not, do not push, and say what is left. It ends by saying
+the model may stop after answering.
 
 Whether this turn has had its reminder is read from the log: a `verify` veto after the
 person's last message. So a restart does not repeat it.

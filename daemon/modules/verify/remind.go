@@ -87,7 +87,8 @@ func reminder(asked string, facts []string) string {
 		b.WriteString("  - " + strings.ReplaceAll(strings.TrimSpace(f), "\n", "\n    ") + "\n")
 	}
 	b.WriteString("If the work they asked for is finished: mark the finished tasks done, commit on a " +
-		"branch (not main), and open a pull request. If it is not finished: do not push; say what " +
+		"branch (not main). A pull request is optional: open one only if the person asked. " +
+		"If it is not finished: do not push; say what " +
 		"is left and why.")
 	return b.String()
 }
@@ -162,9 +163,11 @@ func openTaskLines(tasks []protocol.Task) []string {
 	return out
 }
 
-// branchFacts says where the session's commits are: on main, on a branch with
-// no pull request, or ahead of the branch's upstream. dirty says whether work
-// is still uncommitted, which on main needs a branch before it needs a commit.
+// branchFacts says where the session's commits are: on main, or ahead of
+// the branch's upstream when a pull request already exists. A branch with no
+// pull request is not a fact: stopping without one is allowed, so nothing is
+// said about it. dirty says whether work is still uncommitted, which on main
+// needs a branch before it needs a commit.
 func (m *Module) branchFacts(s module.Session, dirty bool) []string {
 	dir := s.Workspace().Path
 	branch, err := git(dir, "rev-parse", "--abbrev-ref", "HEAD")
@@ -187,10 +190,7 @@ func (m *Module) branchFacts(s module.Session, dirty bool) []string {
 	case onMain && dirty:
 		facts = append(facts, "you are on "+branch+": commit on a new branch.")
 	case committed:
-		switch pr, known := pullRequest(dir); {
-		case known && pr == "":
-			facts = append(facts, "branch "+branch+" has this session's commits and no pull request.")
-		case known:
+		if pr, known := pullRequest(dir); known && pr != "" {
 			if n := unpushed(dir); n > 0 {
 				facts = append(facts, fmt.Sprintf("%d commits on %s are not pushed to its pull request %s.", n, branch, pr))
 			}

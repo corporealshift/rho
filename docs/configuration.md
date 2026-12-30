@@ -184,8 +184,8 @@ Commit it, and it's reviewed and versioned with the code it describes.
 
 How strictly the gate is enforced depends on whether anyone is watching:
 - **In an ordinary session**, when a turn changed files, rho reminds the agent once. The
-  reminder says what is uncommitted or unpushed, whether there is a pull request, which
-  tasks are open, and what the gate said. Then it lets the agent stop.
+  reminder says what is uncommitted or unpushed, which tasks are open, and what the gate
+  said. A pull request is optional: the agent may stop without one. Then it lets the agent stop.
 - **In a session with a goal**, which every runner work session has, nobody is there to
   say "carry on". So the agent can't finish while the gate fails, the tree is dirty, or
   tasks are open.

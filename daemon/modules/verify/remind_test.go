@@ -3,7 +3,9 @@ package verify
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -151,6 +153,32 @@ func TestARestartDoesNotRemindAgain(t *testing.T) {
 	fresh.SessionResume(context.Background(), s)
 	if again := fresh.BeforeStop(context.Background(), s, module.StopInfo{}); !again.Allow {
 		t.Errorf("reminded again after a restart: %q", again.Reason)
+	}
+}
+
+// A pull request is optional: a finished, committed branch with none is
+// not a reason to remind, and the reminder never asks for one.
+func TestStoppingWithoutAPullRequest(t *testing.T) {
+	if got := reminder("do it", []string{"not committed: a.txt"}); strings.Contains(got, "open a pull request") || !strings.Contains(got, "optional") {
+		t.Errorf("reminder still requires a pull request:\n%s", got)
+	}
+
+	m := newVerify(t, module.Config{})
+	s := working(t, m, "fix the typo", "fix.txt")
+	run(t, s.workspace, "checkout", "-q", "-b", "feature")
+	run(t, s.workspace, "add", "fix.txt")
+	run(t, s.workspace, "commit", "-q", "-m", "fix")
+
+	// gh says the branch has no pull request, so the old fact would have fired.
+	stub := t.TempDir()
+	script := filepath.Join(stub, "gh")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\necho 'no pull requests found' >&2\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", stub+":"+os.Getenv("PATH"))
+
+	if v := m.BeforeStop(context.Background(), s, module.StopInfo{}); !v.Allow {
+		t.Errorf("committed on a branch with no pull request should stop, got:\n%s", v.Reason)
 	}
 }
 
