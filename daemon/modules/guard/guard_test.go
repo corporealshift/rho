@@ -80,10 +80,15 @@ func TestClassifyCommandRiskTiers(t *testing.T) {
 		{"mkdir build", TierMedium},
 		{"git commit -m x", TierMedium},
 		{"npm install", TierMedium},
-		{"rm -rf /", TierHigh}, // rooted: leaves the workspace
+		{"rm -rf /", TierHigh}, // rooted: system dir & leaves the workspace
 		{"sudo reboot", TierHigh},
 		{"chmod 777 x", TierMedium}, // a relative target is ordinary work
-		{"ssh host", TierHigh},
+		{"ssh host", TierMedium},    // remote/network work no longer asks
+		{"systemctl --user restart rho-daemon", TierMedium},
+		{"systemctl restart nginx", TierHigh},
+		{"go test ./... 2>/dev/null", TierMedium},
+		{"echo x > /etc/hosts", TierHigh},
+		{"cat > /tmp/check_test.go", TierMedium},
 		{"", TierLow},
 
 		// The riskiest word in a pipeline decides, not the first.
@@ -101,58 +106,24 @@ func TestClassifyCommandRiskTiers(t *testing.T) {
 	}
 }
 
-// A git command that can destroy work or rewrite history is high risk, so auto
-// mode asks. In breezeway, "create the pr" became the first row below and
-// discarded a session's uncommitted work without anyone being asked.
-func TestGitHistoryRewritesAreHighRisk(t *testing.T) {
+// Git commands stay medium risk in auto mode (guard:no-push still denies
+// pushes in unattended runner sessions).
+func TestGitCommandsAreMediumRisk(t *testing.T) {
 	ws := t.TempDir()
-	for _, tc := range []struct {
-		command string
-		want    Tier
-	}{
-		{"git checkout main && git reset --hard HEAD~1 && git checkout -B feat/x && git push -f origin feat/x", TierHigh},
-		{"git reset --hard HEAD~1", TierHigh},
-		{"git -C repo reset --hard", TierHigh},
-		{"git -c core.pager=cat reset --hard", TierHigh},
-		{"git push -f origin feat/x", TierHigh},
-		{"git push --force origin feat/x", TierHigh},
-		{"git push --force-with-lease origin feat/x", TierHigh},
-		{"git push --force-with-lease=main:abc origin main", TierHigh},
-		{"git push origin +feat/x", TierHigh},
-		{"git push -uf origin feat/x", TierHigh},
-		{"git branch -D feat/x", TierHigh},
-		{"git branch -Df feat/x", TierHigh},
-		{"git branch -f feat/x 2bc77dd", TierHigh},
-		{"git branch --force feat/x 2bc77dd", TierHigh},
-		{"git checkout -B feat/x", TierHigh},
-		{"git switch -C feat/x", TierHigh},
-		{"git switch --force-create feat/x", TierHigh},
-		{"git update-ref refs/heads/x 2bc77dd", TierHigh},
-		{"git rebase -i main", TierHigh},
-		{"git filter-branch --tree-filter x", TierHigh},
-		{"git filter-repo --path x", TierHigh},
-		{"git clean -fd", TierHigh},
-		{"git clean -xdf", TierHigh},
-		{"git checkout -- .", TierHigh},
-		{"git checkout HEAD -- main.go", TierHigh},
-		{"git restore main.go", TierHigh},
-		{"git restore --worktree main.go", TierHigh},
-
-		// Ordinary work stays medium: opening a PR needs a push.
-		{"git push origin feat/x", TierMedium},
-		{"git push -u origin feat/x", TierMedium},
-		{"git branch feat/x", TierMedium},
-		{"git branch -d feat/x", TierMedium},
-		{"git checkout feat/x", TierMedium},
-		{"git switch -c feat/x", TierMedium},
-		{"git restore --staged main.go", TierMedium},
-		{"git clean -n", TierMedium},
-		{"git reset HEAD~1", TierMedium},
-		{"git reset --soft HEAD~1", TierMedium},
-		{"git status", TierMedium},
+	for _, command := range []string{
+		"git status",
+		"git commit -m x",
+		"git push origin feat/x",
+		"git push --force origin feat/x",
+		"git reset --hard HEAD~1",
+		"git rebase -i main",
+		"git clean -fd",
+		"git checkout -- .",
+		"git restore main.go",
+		"git branch -D feat/x",
 	} {
-		if got := classifyCommand(tc.command, ws); got != tc.want {
-			t.Errorf("classifyCommand(%q) = %v, want %v", tc.command, got, tc.want)
+		if got := classifyCommand(command, ws); got != TierMedium {
+			t.Errorf("classifyCommand(%q) = %v, want medium", command, got)
 		}
 	}
 }
@@ -171,7 +142,11 @@ func TestClassifyToolTiers(t *testing.T) {
 		{"write is medium", call("write", map[string]any{"path": inside}), TierMedium},
 		{"edit is medium", call("edit", map[string]any{"path": inside}), TierMedium},
 		{"an edit with replace_all is medium, as any edit", call("edit", map[string]any{"path": inside, "replace_all": true}), TierMedium},
-		{"an edit with replace_all outside the workspace is high", call("edit", map[string]any{"path": "/etc/hosts", "replace_all": true}), TierHigh},
+		{"an edit in a sibling user repo is medium", call("edit", map[string]any{"path": "/home/kyle/Projects/other/main.go"}), TierMedium},
+		{"an edit in a system dir is high", call("edit", map[string]any{"path": "/etc/hosts", "replace_all": true}), TierHigh},
+		{"a write in a system dir is high", call("write", map[string]any{"path": "/usr/local/bin/tool"}), TierHigh},
+		{"a read in a system dir is low", call("read", map[string]any{"path": "/etc/passwd"}), TierLow},
+		{"a grep outside workspace is low", call("grep", map[string]any{"path": "/home/kyle/Projects/other"}), TierLow},
 		{"an unknown tool is low", call("teleport", map[string]any{}), TierLow},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -183,15 +158,34 @@ func TestClassifyToolTiers(t *testing.T) {
 	}
 }
 
-// Leaving the workspace is the escape that matters, whatever the tool.
-func TestPathOutsideWorkspaceIsHighRisk(t *testing.T) {
-	ws := t.TempDir()
-	info := inspect(fakeSession{workspace: ws}, call("read", map[string]any{"path": "/etc/passwd"}))
-	if info.inWorkspace {
-		t.Fatal("/etc/passwd must not count as inside the workspace")
-	}
-	if info.tier != TierHigh {
-		t.Errorf("tier: got %v, want high", info.tier)
+func TestIsSystemPath(t *testing.T) {
+	ws := "/home/kyle/Projects/rho"
+	for _, tc := range []struct {
+		path string
+		want bool
+	}{
+		{"/", true},
+		{"/etc/hosts", true},
+		{"/usr/local/bin/foo", true},
+		{"/var/log/syslog", true},
+		{"/boot/vmlinuz", true},
+		{"/dev/sda", true},
+		{"../../../../etc/passwd", true},
+		{`C:\Windows\System32\cmd.exe`, true},
+		{`C:\Program Files\app\x.exe`, true},
+		{"/home/kyle/Projects/other/main.go", false},
+		{"~/.rho/config.json", false},
+		{"/tmp/scratch.go", false},
+		{"/var/tmp/scratch.go", false},
+		{"/var/folders/ab/cd/T/test", false},
+		{"/dev/null", false},
+		{"/dev/stderr", false},
+		{"relative/file.go", false},
+		{`C:\Users\kyle\proj\main.go`, false},
+	} {
+		if got := isSystemPath(ws, tc.path); got != tc.want {
+			t.Errorf("isSystemPath(%q, %q) = %v, want %v", ws, tc.path, got, tc.want)
+		}
 	}
 }
 
@@ -295,11 +289,19 @@ func TestAutoMode(t *testing.T) {
 		{"an edit inside the workspace is approved", call("write", map[string]any{"path": filepath.Join(ws, "a.txt")}), module.Allow},
 		{"a build command is approved", bashCall("go build ./..."), module.Allow},
 		{"deleting inside the workspace is approved", bashCall("rm -rf build"), module.Allow},
-		{"deleting outside the workspace asks", bashCall("rm -rf /etc"), module.Ask},
+		{"single non-recursive delete in /tmp is approved", bashCall("rm /tmp/scratch.txt"), module.Allow},
+		{"recursive delete outside the workspace asks", bashCall("rm -rf /tmp/other"), module.Ask},
+		{"recursive delete of sibling project asks", bashCall("rm -rf /home/kyle/Projects/other"), module.Ask},
+		{"deleting in a system dir asks", bashCall("rm /etc/hosts"), module.Ask},
 		{"privilege escalation asks", bashCall("sudo reboot"), module.Ask},
-		{"a force push asks", bashCall("git push --force origin x"), module.Ask},
-		{"a plain push is approved", bashCall("git push origin x"), module.Allow},
-		{"a path outside the workspace still asks", call("read", map[string]any{"path": "/etc/passwd"}), module.Ask},
+		{"user systemctl is approved", bashCall("systemctl --user restart rhobot-daemon"), module.Allow},
+		{"system systemctl asks", bashCall("systemctl restart nginx"), module.Ask},
+		{"ssh deploy is approved", bashCall("ssh root@example.com 'ls'"), module.Allow},
+		{"git push is approved", bashCall("git push origin x"), module.Allow},
+		{"read outside the workspace is approved", call("read", map[string]any{"path": "/home/kyle/Projects/other/a.go"}), module.Allow},
+		{"edit in user space outside workspace is approved", call("edit", map[string]any{"path": "/home/kyle/Projects/other/a.go"}), module.Allow},
+		{"read in system dir is approved", call("read", map[string]any{"path": "/etc/passwd"}), module.Allow},
+		{"write in system dir asks", call("write", map[string]any{"path": "/etc/passwd"}), module.Ask},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			v := m.GateTool(context.Background(), s, tc.call)
@@ -310,9 +312,8 @@ func TestAutoMode(t *testing.T) {
 	}
 }
 
-// The built-in rules are what an unconfigured session gets, so they matter most.
-// They ask rather than deny: a refusal the human never sees makes legitimate
-// work impossible without editing config.
+// The built-in rules ask only for system-directory mutations and recursive
+// deletes outside the workspace.
 func TestDefaultRulesAskAboutTheDangerousThings(t *testing.T) {
 	ws := t.TempDir()
 	m := newGuard(t)
@@ -324,11 +325,12 @@ func TestDefaultRulesAskAboutTheDangerousThings(t *testing.T) {
 			call protocol.ToolCallData
 			why  string
 		}{
-			{"destructive bash", bashCall("rm -rf /"), "destructive"},
-			{"privilege escalation", bashCall("sudo reboot"), "destructive"},
-			{"destructive wait", call("wait", map[string]any{"command": "rm -rf /"}), "destructive"},
-			{"write outside the workspace", call("write", map[string]any{"path": "/etc/passwd"}), "outside"},
-			{"read outside the workspace", call("read", map[string]any{"path": "/etc/shadow"}), "outside"},
+			{"destructive bash", bashCall("rm -rf /"), "system directory"},
+			{"rm -rf outside workspace", bashCall("rm -rf ~/Documents"), "outside the workspace"},
+			{"privilege escalation", bashCall("sudo reboot"), "system directory"},
+			{"destructive wait", call("wait", map[string]any{"command": "rm -rf /"}), "system directory"},
+			{"write in system dir", call("write", map[string]any{"path": "/etc/passwd"}), "system directory"},
+			{"edit in system dir", call("edit", map[string]any{"path": "/etc/hosts"}), "system directory"},
 		} {
 			t.Run(string(mode)+"/"+tc.name, func(t *testing.T) {
 				v := m.GateTool(context.Background(), s, tc.call)
@@ -610,20 +612,31 @@ func TestDestructiveCommandsAreJudgedByTarget(t *testing.T) {
 		{"mv old.go new.go", TierMedium, "both inside"},
 		{"rmdir tmp", TierMedium, "inside"},
 
-		// Leaving the workspace.
+		// Leaving the workspace with recursive rm, or mutating a system dir.
 		{"rm -rf /", TierHigh, "the filesystem root"},
-		{"rm -rf /etc/nginx", TierHigh, "absolute and outside"},
-		{"rm -rf ~/Documents", TierHigh, "a home directory is not workspace work"},
-		{"rm -rf ../../other", TierHigh, "climbs out"},
-		{"chmod 777 /etc/passwd", TierHigh, "absolute and outside"},
-		{"mv secrets.txt /tmp/", TierHigh, "moving out of the workspace"},
+		{"rm -rf /etc/nginx", TierHigh, "system dir and outside"},
+		{"rm -rf ~/Documents", TierHigh, "recursive delete outside workspace"},
+		{"rm -rf ../../other", TierHigh, "recursive delete climbing out"},
+		{"rm -rf /tmp/olddir", TierHigh, "recursive delete outside workspace"},
+		{"rm /tmp/scratch.txt", TierMedium, "single non-recursive file delete in /tmp"},
+		{"rm /etc/hosts", TierHigh, "deleting a file in a system dir"},
+		{"chmod 777 /etc/passwd", TierHigh, "mutating a system dir"},
+		{"chmod +x ~/.local/bin/tool", TierMedium, "mutating user space"},
+		{"mv secrets.txt /tmp/", TierMedium, "moving to /tmp is not a system dir"},
+		{"mv binary /usr/local/bin/", TierHigh, "moving into a system dir"},
+		{"cp binary /usr/local/bin/", TierHigh, "copying into a system dir"},
+		{"sed -i 's/a/b/' /etc/hosts", TierHigh, "in-place edit of a system file"},
+		{"echo hi > /etc/hosts", TierHigh, "redirecting into a system file"},
+		{"echo hi > /tmp/out.txt", TierMedium, "redirecting into /tmp"},
+		{"go test ./... 2>/dev/null", TierMedium, "/dev/null is safe"},
 
-		// No benign form, whatever the arguments.
+		// System-level state changes.
 		{"sudo anything", TierHigh, "privilege escalation"},
 		{"dd if=/dev/zero of=/dev/sda", TierHigh, "raw devices"},
-		{"ssh host", TierHigh, "reaches another machine"},
 		{"apt install x", TierHigh, "system package manager"},
-		{"systemctl restart nginx", TierHigh, "system state"},
+		{"systemctl restart nginx", TierHigh, "system service state"},
+		{"systemctl --user restart rhobot-daemon", TierMedium, "user service state"},
+		{"ssh host", TierMedium, "remote shell is allowed"},
 	} {
 		if got := classifyCommand(tc.command, ws); got != tc.want {
 			t.Errorf("classifyCommand(%q) = %v, want %v (%s)", tc.command, got, tc.want, tc.why)

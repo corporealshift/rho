@@ -90,9 +90,10 @@ func (m *Module) Init(_ module.Host, cfg module.Config) error {
 	return nil
 }
 
-// DefaultRules is the policy with no configuration: stop and ask before
-// anything destructive or anything outside the workspace, and let ordinary
-// work inside it through.
+// DefaultRules is the policy with no configuration: only stop and ask before
+// mutating system directories or recursively deleting directories outside the
+// workspace. Ordinary reads, edits, git, network, and user-space work go
+// through in auto mode without prompting.
 //
 // These ask rather than deny on purpose. A refusal the human never sees makes
 // legitimate work impossible without editing config; a prompt puts the
@@ -103,13 +104,8 @@ func DefaultRules() []Rule {
 	return []Rule{
 		{
 			Decision: module.Ask,
-			Reason:   "destructive, escalates privilege, or reaches the network",
-			Match:    Match{Tool: "bash", MinRisk: &high},
-		},
-		{
-			Decision: module.Ask,
-			Reason:   "outside the workspace",
-			Match:    Match{Path: outsideWorkspace},
+			Reason:   "changes a system directory or deletes directories outside the workspace",
+			Match:    Match{MinRisk: &high},
 		},
 	}
 }
@@ -182,10 +178,9 @@ func (m *Module) GateTool(_ context.Context, s module.Session, call protocol.Too
 
 // defaultVerdict is what happens when no rule matches.
 //
-// Spec 8: auto "lets the guard module approve edits inside the workspace and
-// low-risk commands without asking". So under auto the only thing that still
-// stops is high risk — a destructive command, or a path outside the workspace.
-// Everything else is ordinary work and goes through silently.
+// Under auto, ordinary work goes through silently and only high-risk calls
+// (mutations to system directories or recursive deletes outside the workspace)
+// stop to ask.
 func (m *Module) defaultVerdict(mode protocol.PermissionMode, info callInfo) module.Verdict {
 	ask := module.Verdict{Decision: module.Ask, Summary: info.summary(), Risk: info.tier.String()}
 	if mode != protocol.PermissionAuto {
@@ -302,46 +297,57 @@ func withinWorkspace(root, path string) bool {
 
 // rooted reports whether p names a location from a filesystem root rather than
 // relative to somewhere. On Windows a leading separator is rooted even though
-// filepath.IsAbs also wants a drive letter — without this, a model asking for
-// "/etc/passwd" would be read as a path inside the workspace.
+// filepath.IsAbs also wants a drive letter, and on Unix a Windows drive path
+// like C:\Windows is still rooted.
 func rooted(p string) bool {
 	if filepath.IsAbs(p) {
 		return true
 	}
-	return strings.HasPrefix(p, "/") || strings.HasPrefix(p, `\`)
+	if strings.HasPrefix(p, "/") || strings.HasPrefix(p, `\`) {
+		return true
+	}
+	return len(p) >= 3 && ((p[0] >= 'a' && p[0] <= 'z') || (p[0] >= 'A' && p[0] <= 'Z')) &&
+		p[1] == ':' && (p[2] == '/' || p[2] == '\\')
 }
 
 // normalizePath cleans a path and puts it in one comparable form.
 func normalizePath(p string) string {
+	p = strings.ReplaceAll(p, `\`, "/")
 	return strings.TrimSuffix(filepath.ToSlash(filepath.Clean(p)), "/")
 }
 
 // Command families.
 //
-// The split that matters is between commands with no benign form and commands
-// whose danger is entirely about what they are pointed at. "rm" is not
-// dangerous; "rm" pointed outside the workspace is. Treating the name alone as
-// the signal stopped "rm -rf build" and "chmod +x script.sh", which are
-// ordinary, and trained the habit of approving without looking.
+// Auto mode only stops for system-directory mutations (privilege escalation,
+// raw devices, system package managers/services, or file-mutating commands and
+// redirects targeting system dirs) and recursive deletes (`rm -rf`) outside the
+// workspace. Everything else — user-space files, sibling repos, /tmp, git,
+// ssh/rsync, systemctl --user — is medium or low risk.
 var (
-	// alwaysDangerous escalates on the name alone: privilege escalation,
-	// raw devices, system state, and anything that reaches another machine.
-	alwaysDangerous = words(`sudo su doas runas
+	// alwaysSystemChange escalates on the name alone: privilege escalation,
+	// raw disk tools, system package managers, and system service managers.
+	alwaysSystemChange = words(`sudo su doas runas
 		mkfs dd shred format fdisk diskpart
-		systemctl service launchctl reg regedit sc
-		apt apt-get yum dnf pacman apk brew choco winget snap
-		ssh scp rsync nc ncat netcat nmap telnet ftp`)
+		service launchctl reg regedit sc
+		apt apt-get yum dnf pacman apk brew choco winget snap`)
 
-	// targetDependent is dangerous only when pointed outside the workspace.
-	// Inside it, these are ordinary file work.
-	targetDependent = words(`rm rmdir rd del erase
-		chmod chown icacls takeown
-		mv move ln mklink`)
+	// fileMutatingCommands change files or directories at their path arguments.
+	// They are high risk only when a target resolves to a system directory
+	// (or, for recursive rm/rd/del, when a target leaves the workspace).
+	fileMutatingCommands = words(`rm rmdir rd del erase
+		chmod chown chgrp icacls takeown
+		mv move cp copy ln mklink
+		mkdir touch tee install truncate patch`)
 
-	// writes, installs, or downloads, but stays inside the workspace.
+	// recursiveDeleteCommands are high risk when run recursively on a path
+	// outside the workspace.
+	recursiveDeleteCommands = words(`rm rmdir rd del erase`)
+
+	// writes, installs, or network work in user space.
 	mediumRiskCommands = words(`sed awk tee mkdir touch cp copy
 		git npm yarn pnpm pip pip3 go cargo gem bundle make cmake ninja
-		curl wget docker podman kubectl helm terraform`)
+		curl wget ssh scp rsync nc ncat netcat nmap telnet ftp
+		systemctl docker podman kubectl helm terraform`)
 
 	// read-only.
 	lowRiskCommands = words(`cat type dir ls ll tree head tail wc sort uniq cut tr
@@ -389,14 +395,14 @@ var writingOps = map[string]bool{
 	"git.commit": true,
 }
 
-// classify assigns a risk tier. A path outside the workspace is high risk
-// whatever the tool, because leaving the workspace is the escape that matters.
+// classify assigns a risk tier. Reading anywhere is low risk. Writing or
+// editing is high risk only when it targets a system directory.
 func classify(info callInfo) Tier {
-	if !info.inWorkspace {
-		return TierHigh
-	}
 	if info.tool == "bash" {
 		return classifyCommand(info.command, info.workspace)
+	}
+	if (info.tool == "write" || info.tool == "edit") && info.path != "" && isSystemPath(info.workspace, info.path) {
+		return TierHigh
 	}
 	// git and gh read by default and write only for named ops, so the verb
 	// decides: "git status" is not "git commit".
@@ -413,25 +419,45 @@ func classify(info callInfo) Tier {
 }
 
 // classifyCommand rates a shell command by its riskiest part, so a pipeline or
-// a chain is judged by its worst segment rather than its first. A
-// target-dependent command is only high risk when one of its path arguments
-// leaves the workspace.
+// a chain is judged by its worst segment rather than its first.
+//
+// Only two things are high risk:
+//  1. Changing system state or files in system directories (privilege
+//     escalation, system services/packages, mutating commands or shell
+//     redirections aimed at system dirs).
+//  2. Recursively deleting (`rm -rf` / `rd /s`) paths outside the workspace.
 func classifyCommand(command, workspace string) Tier {
 	if strings.TrimSpace(command) == "" {
 		return TierLow
 	}
 	worst := TierLow
+	for _, target := range redirectTargets(command) {
+		if isSystemPath(workspace, target) {
+			return TierHigh
+		}
+		if !isSafeDeviceSink(target) && worst < TierMedium {
+			worst = TierMedium
+		}
+	}
 	for _, seg := range commandSegments(command) {
 		switch {
-		case alwaysDangerous[seg.program]:
+		case alwaysSystemChange[seg.program]:
 			return TierHigh
-		case seg.program == "git" && rewritesHistory(seg.args):
+		case seg.program == "systemctl" && !hasArg(seg.args, "--user"):
 			return TierHigh
-		case targetDependent[seg.program]:
-			if escapesWorkspace(seg.args, workspace) {
+		case recursiveDeleteCommands[seg.program] && hasRecursiveFlag(seg.program, seg.args) && escapesWorkspace(seg.args, workspace):
+			return TierHigh
+		case fileMutatingCommands[seg.program]:
+			if targetsSystemDir(seg.args, workspace) {
 				return TierHigh
 			}
-			// Ordinary file work inside the workspace.
+			if worst < TierMedium {
+				worst = TierMedium
+			}
+		case seg.program == "sed" && sedInPlace(seg.args):
+			if targetsSystemDir(seg.args, workspace) {
+				return TierHigh
+			}
 			if worst < TierMedium {
 				worst = TierMedium
 			}
@@ -444,68 +470,155 @@ func classifyCommand(command, workspace string) Tier {
 	return worst
 }
 
-// rewritesHistory reports whether git arguments can destroy work or history:
-// uncommitted changes, untracked files, a branch, or a remote. Most git is
-// ordinary work, and a plain push is how a PR is opened, so the verb and its
-// flags decide rather than the name.
-func rewritesHistory(args []string) bool {
-	// Global options come before the verb; -C and -c take a value.
-	i := 0
-	for i < len(args) && strings.HasPrefix(args[i], "-") {
-		if args[i] == "-C" || args[i] == "-c" {
-			i++
-		}
-		i++
-	}
-	if i >= len(args) {
-		return false
-	}
-	verb, rest := args[i], args[i+1:]
-	has := func(flags ...string) bool {
-		for _, a := range rest {
-			for _, f := range flags {
-				if a == f || strings.HasPrefix(a, f+"=") {
-					return true
-				}
-			}
-		}
-		return false
-	}
-	// short reports whether a short flag appears alone or in a cluster: -fd, -Df.
-	short := func(letters string) bool {
-		for _, a := range rest {
-			if len(a) > 1 && a[0] == '-' && a[1] != '-' && strings.ContainsAny(a[1:], letters) {
-				return true
-			}
-		}
-		return false
-	}
-	switch verb {
-	case "update-ref", "rebase", "filter-branch", "filter-repo":
-		return true
-	case "reset":
-		return has("--hard")
-	case "push":
-		if has("--force", "--force-with-lease") || short("f") {
+func hasArg(args []string, want string) bool {
+	for _, a := range args {
+		if a == want {
 			return true
 		}
-		for _, a := range rest {
-			if strings.HasPrefix(a, "+") {
+	}
+	return false
+}
+
+// hasRecursiveFlag reports whether a delete command is deleting recursively
+// (e.g. rm -r, rm -rf, rm --recursive, or Windows rd/rmdir/del /s).
+func hasRecursiveFlag(prog string, args []string) bool {
+	for _, a := range args {
+		if a == "--" {
+			break
+		}
+		lower := strings.ToLower(a)
+		if lower == "--recursive" {
+			return true
+		}
+		if prog == "rm" && len(a) > 1 && a[0] == '-' && a[1] != '-' && strings.ContainsAny(a[1:], "rR") {
+			return true
+		}
+		if prog != "rm" && (lower == "/s" || (len(a) > 1 && a[0] == '-' && a[1] != '-' && strings.ContainsAny(a[1:], "rR"))) {
+			return true
+		}
+	}
+	return false
+}
+
+func sedInPlace(args []string) bool {
+	for _, a := range args {
+		if a == "--" {
+			break
+		}
+		if a == "-i" || strings.HasPrefix(a, "-i") || a == "--in-place" || strings.HasPrefix(a, "--in-place=") {
+			return true
+		}
+	}
+	return false
+}
+
+func targetsSystemDir(args []string, workspace string) bool {
+	for _, a := range args {
+		if a == "" || strings.HasPrefix(a, "-") {
+			continue
+		}
+		a = strings.Trim(a, `"'`)
+		if a == "" {
+			continue
+		}
+		if isSystemPath(workspace, a) {
+			return true
+		}
+	}
+	return false
+}
+
+// isSystemPath reports whether path resolves to an OS/system directory rather
+// than user space (/home, /Users, ~), temp dirs (/tmp, /var/tmp, /var/folders),
+// or standard device sinks (/dev/null, /dev/stdout, /dev/stderr).
+func isSystemPath(workspace, path string) bool {
+	path = strings.TrimSpace(strings.Trim(path, `"'`))
+	if path == "" || strings.HasPrefix(path, "~") {
+		return false
+	}
+	if !rooted(path) {
+		if workspace == "" || !strings.Contains(path, "..") {
+			return false
+		}
+		path = filepath.Join(workspace, path)
+	}
+	p := strings.ToLower(normalizePath(path))
+	// Root directory ("/" normalizes to "") or bare Windows drive root ("c:").
+	if p == "" || p == "/" || (len(p) == 2 && p[1] == ':') {
+		return true
+	}
+	// Standard device sinks and temp directories are safe targets.
+	if isSafeDeviceSink(p) {
+		return false
+	}
+	for _, safe := range []string{"/tmp", "/var/tmp", "/var/folders", "/private/tmp", "/private/var/tmp", "/private/var/folders"} {
+		if p == safe || strings.HasPrefix(p, safe+"/") {
+			return false
+		}
+	}
+	// Unix/Linux/macOS system directories.
+	for _, sys := range []string{
+		"/etc", "/usr", "/bin", "/sbin", "/lib", "/lib64", "/lib32",
+		"/boot", "/sys", "/proc", "/dev", "/opt", "/root", "/srv", "/run", "/var",
+		"/system", "/library", "/applications", "/private/etc", "/private/var",
+	} {
+		if p == sys || strings.HasPrefix(p, sys+"/") {
+			return true
+		}
+	}
+	// Windows system directories (e.g. c:/windows, c:/program files).
+	if len(p) >= 3 && p[1] == ':' && p[2] == '/' {
+		rest := p[3:]
+		for _, sys := range []string{"windows", "program files", "program files (x86)", "programdata", "system32"} {
+			if rest == sys || strings.HasPrefix(rest, sys+"/") {
 				return true
 			}
 		}
-	case "branch":
-		return has("--force") || short("Df")
-	case "checkout":
-		return short("B") || has("--")
-	case "switch":
-		return has("-C", "--force-create")
-	case "clean":
-		return has("--force") || short("f")
-	case "restore":
-		return !has("--staged", "-S")
 	}
 	return false
+}
+
+func isSafeDeviceSink(p string) bool {
+	switch strings.ToLower(normalizePath(strings.Trim(p, `"'`))) {
+	case "/dev/null", "/dev/stdout", "/dev/stderr", "/dev/stdin":
+		return true
+	}
+	return false
+}
+
+// redirectTargets extracts file paths after shell output redirections (> or >>),
+func redirectTargets(command string) []string {
+	var out []string
+	for i := 0; i < len(command); i++ {
+		if command[i] != '>' {
+			continue
+		}
+		// Skip >> second char on next loop by advancing here.
+		if i+1 < len(command) && command[i+1] == '>' {
+			i++
+		}
+		// Skip fd duplication like 2>&1.
+		if i+1 < len(command) && command[i+1] == '&' {
+			continue
+		}
+		j := i + 1
+		for j < len(command) && (command[j] == ' ' || command[j] == '\t') {
+			j++
+		}
+		start := j
+		for j < len(command) {
+			c := command[j]
+			if c == ' ' || c == '\t' || c == '\n' || c == ';' || c == '|' || c == '&' || c == '(' || c == ')' {
+				break
+			}
+			j++
+		}
+		if tok := strings.Trim(command[start:j], `"'`); tok != "" {
+			out = append(out, tok)
+		}
+		i = j
+	}
+	return out
 }
 
 // escapesWorkspace reports whether any argument names a location outside the
